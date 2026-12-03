@@ -7,6 +7,7 @@
     "start": "node dist/main.js",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
+    "test": "npm run build && node --test test/pkce.test.cjs test/oauth-state.test.cjs test/tiktok-adapter.test.cjs test/integration-error.test.cjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:studio": "prisma studio",

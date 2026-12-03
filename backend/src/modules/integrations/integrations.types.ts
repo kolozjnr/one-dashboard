@@ -1,3 +1,5 @@
+import { HttpException } from '@nestjs/common';
+
 // Social integration contract (Instagram, Facebook, TikTok, TikTok for
 // Business, X). Mirrors the payment-gateway pattern: controllers and the
 // orchestrating service speak only this vocabulary, and only the adapters
@@ -133,7 +135,7 @@ export interface SocialAdapter {
  * Integration-level failure. `message` is always safe to surface to the person
  * connecting: it never contains tokens, app secrets or raw provider payloads.
  */
-export class IntegrationError extends Error {
+export class IntegrationError extends HttpException {
   constructor(
     readonly code:
       | 'NOT_CONFIGURED'
@@ -146,9 +148,13 @@ export class IntegrationError extends Error {
       | 'REVOKED_PERMISSION'
       | 'NEEDS_REAUTH',
     message: string,
-    readonly status = 400,
+    status = 400,
   ) {
-    super(message);
+    // Extending HttpException (rather than Error) keeps the adapter's intended
+    // HTTP status: without this the global filter treated every
+    // IntegrationError as a generic 500, hiding e.g. a legitimate 503
+    // NOT_CONFIGURED behind an internal-server-error response.
+    super({ code, message }, status);
     this.name = 'IntegrationError';
   }
 }

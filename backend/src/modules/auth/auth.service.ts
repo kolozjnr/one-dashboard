@@ -128,7 +128,7 @@ export class AuthService {
           targetType: 'workspace',
           targetId: workspace.id,
         }, tx);
-      }, { maxWait: 10_000, timeout: 20_000 });
+      }, { maxWait: 10_000, timeout: 15_000 });
     } catch (error) {
       if (this.isUniqueConflict(error)) return { message: GENERIC_REQUEST_MESSAGE };
       throw error;

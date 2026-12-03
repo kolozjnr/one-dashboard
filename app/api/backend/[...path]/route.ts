@@ -1,10 +1,28 @@
 type BackendRouteContext = { params: Promise<{ path: string[] }> };
 
-const backendApiBase = (process.env.BACKEND_API_URL ?? "http://127.0.0.1:4100/api/v1").replace(/\/+$/, "");
+const backendApiBase = (
+  process.env.BACKEND_API_URL ??
+  (process.env.NODE_ENV === "development" ? "http://127.0.0.1:4100/api/v1" : "")
+).replace(/\/+$/, "");
 const forwardedRequestHeaders = ["accept", "content-type", "cookie", "origin", "user-agent", "x-csrf-token"];
 const forwardedResponseHeaders = ["cache-control", "content-type", "retry-after", "x-request-id"];
 
 async function proxy(request: Request, context: BackendRouteContext): Promise<Response> {
+  if (!backendApiBase) {
+    return Response.json(
+      {
+        success: false,
+        error: {
+          code: "BACKEND_URL_NOT_CONFIGURED",
+          message: "Set BACKEND_API_URL to the public URL of the deployed API service",
+          details: [],
+        },
+        meta: {},
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const { path } = await context.params;
   const url = new URL(`${backendApiBase}/${path.map(encodeURIComponent).join("/")}`);
   url.search = new URL(request.url).search;

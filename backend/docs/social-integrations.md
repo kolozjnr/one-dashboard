@@ -27,10 +27,22 @@ return is listed in `unsupported[]` with the reason
 Business"* rather than a zero.
 
 - Display authorize: `https://www.tiktok.com/v2/auth/authorize/` (comma-joined
-  scopes).
+  scopes). **The Login Kit platform matters:**
+  - **Desktop** requires PKCE, and TikTok's challenge is
+    `lowercase hex(SHA256(code_verifier))` — *not* RFC 7636 base64url. A
+    base64url challenge is rejected at the authorize page with
+    `param_error`/errCode `10007`/`error_type=code_challenge`, so the callback
+    never runs. Desktop redirect URIs must be `localhost`/`127.0.0.1` with a
+    port (`http` is allowed).
+  - **Web** does not use PKCE and must not send `code_challenge` /
+    `code_challenge_method`. Its redirect URI must be absolute `https`.
+  - `TIKTOK_LOGIN_KIT_PLATFORM=web|desktop` overrides auto-detection; when
+    unset the adapter infers desktop for loopback redirects and web otherwise.
 - Display token + refresh: `POST https://open.tiktokapis.com/v2/oauth/token/`
   (access 2 h, refresh 180 d, **refresh tokens rotate** — the bag-based
   `SocialAdapter.refresh` signature exists exactly for this).
+- Display token response uses `refresh_expires_in` for the rotating refresh
+  token's lifetime; `code_verifier` is sent only for Desktop Login Kit.
 - Display profile: `GET /v2/user/info/?fields=…`; videos:
   `POST /v2/video/list/?fields=…` with `{max_count, cursor}`.
 - Business authorize: `https://ads.tiktok.com/marketing_api/auth?app_id=…&state=…&redirect_uri=…&user_type=advertiser`.
@@ -60,9 +72,9 @@ OAuth 1.0a user context).
   available from `public_metrics`, and asking for more scope than the product
   uses is how review requests get rejected.
 - The authorization code is single-use and expires in **30 seconds**, so the
-  flow starts the exchange immediately and the PKCE verifier is bound into
-  the signed state (`cv`) instead of a cookie (the callback is a cross-site
-  `@Public()` redirect).
+  flow starts the exchange immediately and the PKCE verifier is encrypted
+  inside the signed state (`cv`) instead of a cookie (the callback is a
+  cross-site `@Public()` redirect).
 - Refresh tokens rotate; the returned bag replaces the stored one on every
   successful refresh.
 - **OAuth 1.0a** exists only as a separate provider strategy
@@ -91,6 +103,7 @@ See `backend/.env.example`. All variables are optional; an unset product is
 
 ```
 TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET / TIKTOK_REDIRECT_URI
+TIKTOK_LOGIN_KIT_PLATFORM                            (optional: web | desktop)
 TIKTOK_BUSINESS_APP_ID / TIKTOK_BUSINESS_SECRET / TIKTOK_BUSINESS_REDIRECT_URI
 X_CLIENT_ID / X_CLIENT_SECRET / X_REDIRECT_URI      (X_CONSUMER_KEY/X_SECRET_KEY are accepted as aliases)
 X_BEARER_TOKEN                                      (app-only; never for user reads)
@@ -131,7 +144,9 @@ sync).
 ## Security rules (enforced in code)
 
 - Tokens are AES-256-GCM sealed in the vault; disconnect deletes them.
-- State is HMAC-signed and single-use; expected failures return a safe
+- State is HMAC-signed, expiring, and bound to workspace/user/product/nonce;
+  the PKCE verifier inside it is AES-256-GCM sealed so the authorization URL
+  handed to the browser never exposes it. Expected failures return a safe
   redirect instead of a 500.
 - X's app bearer token is never used for user-authorized reads or private
   metrics.

@@ -105,6 +105,8 @@ export function oauthBanner(params: URLSearchParams): { tone: "success" | "error
       return { tone: "error", message: "This account type cannot be connected — no analytics are available for it." };
     case "ACCESS_DENIED":
       return { tone: "error", message: "Authorization was cancelled — nothing was connected." };
+    case "AUTH_EXPIRED":
+      return { tone: "error", message: "The authorization link expired or was already used. Please start the connection again." };
     case "REVOKED_PERMISSION":
       return { tone: "error", message: `${label} revoked access. Please reconnect the account.` };
     case "UPSTREAM_ERROR":

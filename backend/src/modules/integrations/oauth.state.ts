@@ -12,11 +12,18 @@ import { IntegrationError, isSocialProduct, type SocialProduct } from './integra
  * callback itself. No server-side state store means a lost Redis or cleaned
  * table can never strand a login flow.
  *
- * The PKCE verifier travels inside the signature-protected payload rather than
- * in a cookie because the callback is a cross-site redirect handled by a
- * `@Public()` endpoint: X's authorization code is single-use and expires in
- * 30 seconds, and the verifier alone (or the code alone) cannot exchange a
- * token — both are useless without the other.
+ * The PKCE verifier travels inside the payload rather than in a cookie because
+ * the callback is a cross-site redirect handled by a `@Public()` endpoint: X's
+ * authorization code is single-use and expires in 30 seconds, and the verifier
+ * alone (or the code alone) cannot exchange a token — both are useless without
+ * the other.
+ *
+ * The payload is signed, not encrypted, so a verifier written as plaintext
+ * would be readable by anyone holding the authorization URL (the browser gets
+ * that URL, and it travels through the provider). Callers that have an
+ * encryption service (the integrations vault) pass `seal`/`open`; new states
+ * then carry an AES-GCM envelope in `cv`. Legacy plaintext states are still
+ * accepted for the 10-minute rollout window.
  */
 export interface OAuthStatePayload {
   v: 1;
@@ -28,7 +35,11 @@ export interface OAuthStatePayload {
   u: string;
   /** Random nonce so two flows from the same user are never interchangeable. */
   n: string;
-  /** PKCE code_verifier for flows that use it (X); absent for the others. */
+  /**
+   * PKCE code_verifier for flows that use it (X, TikTok Desktop). New states
+   * store an AES-GCM envelope (`v1:...`); plaintext is accepted only as a
+   * legacy value from an in-flight flow.
+   */
   cv?: string;
   /** Unix millis after which the state is rejected. */
   exp: number;
@@ -43,6 +54,8 @@ function sign(body: string, secret: string): string {
 export function createOAuthState(
   input: { product: SocialProduct; workspaceId: string; userId: string; nonce: string; codeVerifier?: string },
   secret: string,
+  /** Optional AES-GCM sealer so the verifier is never readable from `state`. */
+  seal?: (value: string) => string,
 ): string {
   const payload: OAuthStatePayload = {
     v: 1,
@@ -50,7 +63,7 @@ export function createOAuthState(
     w: input.workspaceId,
     u: input.userId,
     n: input.nonce,
-    ...(input.codeVerifier ? { cv: input.codeVerifier } : {}),
+    ...(input.codeVerifier ? { cv: seal ? seal(input.codeVerifier) : input.codeVerifier } : {}),
     exp: Date.now() + STATE_TTL_MS,
   };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -58,7 +71,12 @@ export function createOAuthState(
 }
 
 /** Verifies signature, expiry and shape. Throws STATE_INVALID on any mismatch. */
-export function verifyOAuthState(state: string | undefined, secret: string): OAuthStatePayload {
+export function verifyOAuthState(
+  state: string | undefined,
+  secret: string,
+  /** Optional AES-GCM opener matching the sealer used by createOAuthState. */
+  open?: (value: string) => string,
+): OAuthStatePayload {
   const invalid = new IntegrationError(
     'STATE_INVALID',
     'The sign-in link is invalid or has expired. Please start the connection again.',
@@ -95,5 +113,25 @@ export function verifyOAuthState(state: string | undefined, secret: string): OAu
   ) {
     throw invalid;
   }
-  return candidate as OAuthStatePayload;
+
+  let codeVerifier = candidate.cv;
+  if (codeVerifier !== undefined) {
+    if (typeof codeVerifier !== 'string' || !codeVerifier) throw invalid;
+    if (codeVerifier.startsWith('v1:')) {
+      // Encrypted verifier: without the matching opener there is nothing the
+      // callback could safely send to the provider.
+      if (!open) throw invalid;
+      try {
+        codeVerifier = open(codeVerifier);
+      } catch {
+        throw invalid;
+      }
+      if (!codeVerifier) throw invalid;
+    }
+  }
+
+  return {
+    ...(candidate as OAuthStatePayload),
+    ...(codeVerifier !== undefined ? { cv: codeVerifier } : {}),
+  };
 }

@@ -29,6 +29,7 @@ export function SocialConnections() {
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [connectingProduct, setConnectingProduct] = useState<SocialAvailableProduct["product"] | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -62,10 +63,12 @@ export function SocialConnections() {
 
   const handleConnect = async (product: SocialAvailableProduct["product"]) => {
     setError(null);
+    setConnectingProduct(product);
     try {
       const url = await startSocialAuthorization(product);
       window.location.assign(url);
     } catch (err) {
+      setConnectingProduct(null);
       setError(err instanceof Error ? err.message : "The connection could not be started.");
     }
   };
@@ -175,7 +178,7 @@ export function SocialConnections() {
                 key={product.product}
                 type="button"
                 onClick={() => void handleConnect(product.product)}
-                disabled={!product.configured}
+                disabled={!product.configured || connectingProduct !== null}
                 title={
                   (product.configured
                     ? `Request: ${product.scopes.length ? product.scopes.join(", ") : "account authorization"}` +
@@ -189,7 +192,11 @@ export function SocialConnections() {
                 }
                 className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {alreadyConnected ? `Connect another ${product.label}` : `Connect ${product.label}`}
+                {connectingProduct === product.product
+                  ? "Connecting…"
+                  : alreadyConnected
+                    ? `Connect another ${product.label}`
+                    : `Connect ${product.label}`}
               </button>
             );
           })}

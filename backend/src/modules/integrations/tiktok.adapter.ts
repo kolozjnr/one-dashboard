@@ -12,18 +12,20 @@ import {
   type SocialToken,
 } from './integrations.types';
 import { socialGet, socialPostForm, socialPostJson } from './social-http.client';
-import { createPkceVerifier, pkceChallengeS256 } from './pkce';
+import { createPkceVerifier, pkceChallengeS256Hex } from './pkce';
 
 /**
  * TikTok Login Kit + Display API (open.tiktokapis.com).
  *
- * Flow (verified against TikTok's current behavior):
+ * Flow (verified against the official Login Kit docs):
  *   1. https://www.tiktok.com/v2/auth/authorize/  -> authorization code
  *      (client_key, comma-separated scope, response_type=code, redirect_uri,
- *      state, AND PKCE code_challenge/code_challenge_method=S256 — TikTok
- *      answers `param_error` errCode=10007 `error_type=code_challenge` and
- *      shows its own error page when the challenge is missing, so the flow
- *      never returns to us)
+ *      state). Desktop Login Kit additionally requires PKCE:
+ *      code_challenge = lowercase hex(SHA256(verifier)) and
+ *      code_challenge_method=S256. Web Login Kit does not use PKCE. A
+ *      wrong/missing desktop challenge makes TikTok answer
+ *      `param_error` errCode=10007 `error_type=code_challenge` on its own error
+ *      page, so the flow never returns to us.
  *   2. POST https://open.tiktokapis.com/v2/oauth/token/ (form) -> access token
  *      + rotating refresh token. Access token: 2 hours. Refresh token: 180
  *      days and ROTATES on every refresh — the new value must be stored or the
@@ -47,6 +49,8 @@ export class TikTokAdapter implements SocialAdapter {
   private readonly clientKey: string;
   private readonly clientSecret: string;
   private readonly redirect: string;
+  /** Web Login Kit = no PKCE; Desktop Login Kit = hex-SHA256 PKCE. */
+  private readonly loginKitPlatform: 'web' | 'desktop';
 
   constructor(config: ConfigService) {
     this.clientKey = nonEmpty(config.get<string>('TIKTOK_CLIENT_KEY'));
@@ -55,6 +59,7 @@ export class TikTokAdapter implements SocialAdapter {
     // which), so the Display redirect URI may be omitted.
     this.redirect =
       nonEmpty(config.get<string>('TIKTOK_REDIRECT_URI')) || fallbackRedirect(config.get<string>('APP_BASE_URL'), '/auth/tiktok/callback');
+    this.loginKitPlatform = resolveLoginKitPlatform(config.get<string>('TIKTOK_LOGIN_KIT_PLATFORM'), this.redirect);
   }
 
   get configured(): boolean {
@@ -65,17 +70,21 @@ export class TikTokAdapter implements SocialAdapter {
     return this.redirect;
   }
 
-  /** PKCE verifier for this attempt; bound into the signed state by the service. */
+  /** Resolved platform, exposed for diagnostics/tests (never credentials). */
+  get platform(): 'web' | 'desktop' {
+    return this.loginKitPlatform;
+  }
+
+  /**
+   * Desktop Login Kit needs a fresh PKCE verifier per authorization attempt.
+   * Web Login Kit does not use PKCE, so nothing extra is bound into the state.
+   */
   prepareAuthorization(): AuthorizeOptions {
-    return { codeVerifier: createPkceVerifier() };
+    return this.loginKitPlatform === 'desktop' ? { codeVerifier: createPkceVerifier() } : {};
   }
 
   buildAuthorizeUrl(state: string, options?: AuthorizeOptions): string {
     this.assertConfigured();
-    const verifier = options?.codeVerifier;
-    if (!verifier) {
-      throw new IntegrationError('STATE_INVALID', 'The sign-in link is invalid. Please start the connection again.', 400);
-    }
     const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
     url.searchParams.set('client_key', this.clientKey);
     // Comma-separated list, Login Kit rules. Display scopes only — never the
@@ -84,34 +93,46 @@ export class TikTokAdapter implements SocialAdapter {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('redirect_uri', this.redirect);
     url.searchParams.set('state', state);
-    // Required by TikTok: without S256 it answers param_error/10007
-    // (error_type=code_challenge) and renders its own error page.
-    url.searchParams.set('code_challenge', pkceChallengeS256(verifier));
-    url.searchParams.set('code_challenge_method', 'S256');
+
+    if (this.loginKitPlatform === 'desktop') {
+      const verifier = options?.codeVerifier;
+      if (!verifier) {
+        throw new IntegrationError('STATE_INVALID', 'The sign-in link is invalid. Please start the connection again.', 400);
+      }
+      // TikTok Desktop deviates from RFC 7636: hex SHA-256, NOT base64url.
+      url.searchParams.set('code_challenge', pkceChallengeS256Hex(verifier));
+      url.searchParams.set('code_challenge_method', 'S256');
+    }
     return url.toString();
   }
 
   async exchangeCode(code: string, options?: AuthorizeOptions): Promise<SocialToken> {
     this.assertConfigured();
-    const verifier = options?.codeVerifier;
-    if (!verifier) {
-      throw new IntegrationError('STATE_INVALID', 'The sign-in link is invalid. Please start the connection again.', 400);
-    }
-    const body = await socialPostForm<{
-      access_token?: string;
-      expires_in?: number;
-      refresh_token?: string;
-      refresh_token_expires_in?: number;
-      open_id?: string;
-      scope?: string;
-    }>('https://open.tiktokapis.com/v2/oauth/token/', {
+    const fields: Record<string, string> = {
       client_key: this.clientKey,
       client_secret: this.clientSecret,
       code,
       grant_type: 'authorization_code',
       redirect_uri: this.redirect,
-      code_verifier: verifier,
-    });
+    };
+    if (this.loginKitPlatform === 'desktop') {
+      const verifier = options?.codeVerifier;
+      if (!verifier) {
+        throw new IntegrationError('STATE_INVALID', 'The sign-in link is invalid. Please start the connection again.', 400);
+      }
+      // Required for desktop apps; Web Login Kit has no verifier to send.
+      fields.code_verifier = verifier;
+    }
+    const body = await socialPostForm<{
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+      refresh_expires_in?: number;
+      /** Legacy alias some older responses/tests use. */
+      refresh_token_expires_in?: number;
+      open_id?: string;
+      scope?: string;
+    }>('https://open.tiktokapis.com/v2/oauth/token/', fields);
     if (!body.access_token) {
       throw new IntegrationError('UPSTREAM_ERROR', 'TikTok did not return an access token. Please try again.', 502);
     }
@@ -120,7 +141,7 @@ export class TikTokAdapter implements SocialAdapter {
       expiresAt: secondsFromNow(body.expires_in),
       scopes: parseScopes(body.scope, SOCIAL_SCOPES.tiktok),
       refreshToken: body.refresh_token ?? null,
-      refreshTokenExpiresAt: secondsFromNow(body.refresh_token_expires_in),
+      refreshTokenExpiresAt: secondsFromNow(body.refresh_expires_in ?? body.refresh_token_expires_in),
     };
   }
 
@@ -134,6 +155,8 @@ export class TikTokAdapter implements SocialAdapter {
       access_token?: string;
       expires_in?: number;
       refresh_token?: string;
+      refresh_expires_in?: number;
+      /** Legacy alias some older responses/tests use. */
       refresh_token_expires_in?: number;
       scope?: string;
     }>('https://open.tiktokapis.com/v2/oauth/token/', {
@@ -146,15 +169,14 @@ export class TikTokAdapter implements SocialAdapter {
     if (!body.access_token) {
       throw new IntegrationError('NEEDS_REAUTH', 'TikTok must be reconnected to keep syncing.', 409);
     }
+    const refreshExpiresIn = body.refresh_expires_in ?? body.refresh_token_expires_in;
     return {
       ...bag,
       accessToken: body.access_token,
       tokenExpiresAt: body.expires_in ? secondsFromNow(body.expires_in)!.toISOString() : '',
       tokenIssuedAt: new Date().toISOString(),
       ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
-      ...(body.refresh_token_expires_in
-        ? { refreshTokenExpiresAt: secondsFromNow(body.refresh_token_expires_in)!.toISOString() }
-        : {}),
+      ...(refreshExpiresIn ? { refreshTokenExpiresAt: secondsFromNow(refreshExpiresIn)!.toISOString() } : {}),
       ...(body.scope ? { scopes: parseScopes(body.scope, bag.scopes?.split(',')).join(',') } : {}),
     };
   }
@@ -309,4 +331,24 @@ function nonEmpty(value: string | undefined): string {
 
 function fallbackRedirect(baseUrl: string | undefined, path: string): string {
   return baseUrl ? `${baseUrl.replace(/\/+$/, '')}${path}` : '';
+}
+
+/**
+ * Explicit `TIKTOK_LOGIN_KIT_PLATFORM` wins. Otherwise infer from the redirect
+ * URI: Desktop Login Kit is the only platform whose redirect URI may be an
+ * http loopback with a port, while Web Login Kit must be an absolute https URI.
+ */
+function resolveLoginKitPlatform(value: string | undefined, redirect: string): 'web' | 'desktop' {
+  const explicit = nonEmpty(value).toLowerCase();
+  if (explicit === 'web' || explicit === 'desktop') return explicit;
+  return isLoopbackRedirect(redirect) ? 'desktop' : 'web';
+}
+
+function isLoopbackRedirect(redirect: string): boolean {
+  try {
+    const host = new URL(redirect).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
 }

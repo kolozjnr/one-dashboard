@@ -47,6 +47,8 @@ async function readCsrfToken(): Promise<string> {
     const message =
       code === "BACKEND_UNAVAILABLE"
         ? "The API service is not running. Start it from the backend folder with npm run start:dev."
+        : code === "BACKEND_URL_NOT_CONFIGURED"
+          ? "The API service is not configured for this deployment. Set BACKEND_API_URL in the Vercel project environment variables and redeploy."
         : "Could not start a secure session.";
     throw new ApiClientError(message, code, response.status);
   }

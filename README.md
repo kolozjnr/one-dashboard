@@ -16,6 +16,12 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). The app uses the Next.js App Router. There are no required environment variables for the current mock-data experience.
 
+## Deploying with the API backend
+
+The Next.js frontend can be deployed to Vercel, but its NestJS API in `backend/` must be deployed as a separate, always-on service. Vercel does not start that service when it builds the frontend. In the Vercel project's environment variables, set `BACKEND_API_URL` to the API's reachable base URL, including its `/api/v1` prefix (for example, `https://api.example.com/api/v1`), then redeploy. Do not use `localhost` or `127.0.0.1` for a separately deployed API. Configure the backend's production database, Redis, and allowed frontend origin (`CORS_ORIGIN`) on its hosting provider as well.
+
+For local development, the proxy defaults to `http://127.0.0.1:4100/api/v1`; start it from `backend/` with `npm run start:dev`.
+
 Useful commands:
 
 ```bash

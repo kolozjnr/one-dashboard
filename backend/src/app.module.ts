@@ -64,6 +64,9 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
         TIKTOK_CLIENT_KEY: Joi.string().allow('').optional(),
         TIKTOK_CLIENT_SECRET: Joi.string().allow('').optional(),
         TIKTOK_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        // Optional Login Kit platform override. Unset = inferred from the
+        // redirect URI (loopback -> desktop, otherwise web).
+        TIKTOK_LOGIN_KIT_PLATFORM: Joi.string().valid('web', 'desktop').allow('').optional(),
         // TikTok API for Business — a separate, separately gated product
         TIKTOK_BUSINESS_APP_ID: Joi.string().allow('').optional(),
         TIKTOK_BUSINESS_SECRET: Joi.string().allow('').optional(),
@@ -92,12 +95,24 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
       useFactory: (config: ConfigService) => {
         const redisUrl = new URL(config.getOrThrow<string>('REDIS_URL'));
         const database = redisUrl.pathname.slice(1);
+
+        console.log('[BullMQ Redis Configuration]', {
+          host: redisUrl.hostname,
+          port: Number(redisUrl.port || 6379),
+          protocol: redisUrl.protocol,
+          database: database || '0',
+        });
+
         return {
           connection: {
             host: redisUrl.hostname,
             port: Number(redisUrl.port || 6379),
-            username: redisUrl.username ? decodeURIComponent(redisUrl.username) : undefined,
-            password: redisUrl.password ? decodeURIComponent(redisUrl.password) : undefined,
+            username: redisUrl.username
+              ? decodeURIComponent(redisUrl.username)
+              : undefined,
+            password: redisUrl.password
+              ? decodeURIComponent(redisUrl.password)
+              : undefined,
             db: database ? Number(database) : 0,
             ...(redisUrl.protocol === 'rediss:' ? { tls: {} } : {}),
           },

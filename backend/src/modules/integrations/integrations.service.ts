@@ -10,6 +10,7 @@ import {
   SOCIAL_PROVIDER_KEY_LIST,
   SOCIAL_SCOPES,
   IntegrationError,
+  UpstreamHttpError,
   indicatesRevocation,
   isSocialProduct,
   type IntegrationCredentialBag,
@@ -122,6 +123,9 @@ export class IntegrationsService {
     const state = createOAuthState(
       { product, workspaceId, userId: actor.userId, nonce: randomUUID(), codeVerifier: options.codeVerifier },
       this.jwtSecret,
+      // Encrypt the PKCE verifier inside the state: the authorization URL is
+      // handed to the browser, and a signed-but-plain payload would expose it.
+      (value) => this.vault.encrypt(value),
     );
     return { url: adapter.buildAuthorizeUrl(state, options), product, scopes: [...SOCIAL_SCOPES[product]] };
   }
@@ -142,7 +146,7 @@ export class IntegrationsService {
   }): Promise<CallbackOutcome> {
     let payload: OAuthStatePayload;
     try {
-      payload = verifyOAuthState(params.state, this.jwtSecret);
+      payload = verifyOAuthState(params.state, this.jwtSecret, (value) => this.vault.decrypt(value));
     } catch (error) {
       return this.errorOutcome('STATE_INVALID', error instanceof Error ? error.message : 'Invalid state');
     }
@@ -245,6 +249,15 @@ export class IntegrationsService {
       };
     } catch (error) {
       if (error instanceof IntegrationError) return this.errorOutcome(error.code, error.message, payload.w);
+      // An expired/already-used authorization code is not a revoked account:
+      // tell the person to start the flow again instead of reconnecting.
+      if (error instanceof UpstreamHttpError && error.providerCode === 'invalid_grant') {
+        return this.errorOutcome(
+          'AUTH_EXPIRED',
+          'The authorization link expired or was already used. Please start the connection again.',
+          payload.w,
+        );
+      }
       if (indicatesRevocation(error)) {
         return this.errorOutcome('REVOKED_PERMISSION', `${label} rejected the authorization. Please try again.`, payload.w);
       }
