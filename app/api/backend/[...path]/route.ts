@@ -32,6 +32,7 @@ async function proxy(request: Request, context: BackendRouteContext): Promise<Re
     if (value) headers.set(name, value);
   }
 
+
   let upstream: Response;
   try {
     upstream = await fetch(url, {

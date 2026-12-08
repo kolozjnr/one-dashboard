@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { AuthAlert } from "@/components/auth/auth-alert";
 import { AuthInputField } from "@/components/auth/auth-input-field";
 import { apiRequest, ApiClientError } from "@/lib/api-client";
+import { consumeFlash } from "@/lib/flash";
 import { SubmitSpinner } from "@/components/auth/submit-spinner";
 
 export function VerifyEmailPanel({ token }: { token: string }) {
@@ -12,6 +13,11 @@ export function VerifyEmailPanel({ token }: { token: string }) {
   const [errors, setErrors] = useState<string[]>([]);
   const [success, setSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSuccess(consumeFlash());
+  }, []);
 
   useEffect(() => {
     if (!token) return;

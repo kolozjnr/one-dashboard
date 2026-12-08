@@ -22,6 +22,9 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      // Neon pulls DATABASE_URL into the workspace root's .env.local. Load it
+      // before the backend-local defaults so Prisma uses the linked branch.
+      envFilePath: ['../.env.local', '.env'],
       validationSchema: Joi.object({
         NODE_ENV: Joi.string()
           .valid('development', 'test', 'production')

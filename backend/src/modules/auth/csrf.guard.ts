@@ -24,10 +24,13 @@ export class CsrfGuard implements CanActivate {
     private readonly reflector: Reflector = new Reflector(),
   ) {
     this.allowedOrigins = new Set(
-      config
-        .getOrThrow<string>('CORS_ORIGIN')
-        .split(',')
-        .map((origin) => origin.trim()),
+      [
+        ...config
+          .getOrThrow<string>('CORS_ORIGIN')
+          .split(',')
+          .map((origin) => origin.trim()),
+        config.get<string>('APP_BASE_URL')?.trim(),
+      ].filter((origin): origin is string => Boolean(origin)),
     );
   }
 

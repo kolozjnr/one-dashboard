@@ -10,8 +10,8 @@ import { SubmitSpinner } from "@/components/auth/submit-spinner";
 
 /**
  * Registration form — ported from user/register.blade.php.
- * On success the reference redirects to /login flashing the API's message;
- * here the message travels via the flash helper. The Google button is a
+ * On success the API sends verification instructions; the message travels
+ * via the flash helper to the verification page. The Google button is a
  * GET to /sign-with-google in the reference (its controller body is
  * commented out — kept as the same URL, faithful dead end). The name field
  * keeps the reference's envelope icon, and its label reads `for="email"`
@@ -65,7 +65,7 @@ export function RegisterForm() {
         }),
       });
       setFlash(result.message);
-      window.location.href = "/login";
+      window.location.href = "/verify-email";
       return;
     } catch (error) {
       setErrors([

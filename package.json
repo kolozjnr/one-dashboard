@@ -9,6 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@neon/config": "^1.14.18",
+    "@neon/env": "^2.1.21",
     "@neondatabase/serverless": "^1.2.1",
     "apexcharts": "^8.8.1",
     "chart.js": "^4.6.1",
