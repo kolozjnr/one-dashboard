@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, TooManyRequestsException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
@@ -133,9 +133,9 @@ export class WebsitesService {
     try {
       const siteLimit = await this.redis.consumeRateLimit(`tracking:site:${siteId}`, 600, 60);
       const clientLimit = await this.redis.consumeRateLimit(`tracking:client:${siteId}:${addressHash}`, 120, 60);
-      if (!siteLimit || !clientLimit) throw new TooManyRequestsException('Tracking rate limit exceeded');
+      if (!siteLimit || !clientLimit) throw new HttpException('Tracking rate limit exceeded', HttpStatus.TOO_MANY_REQUESTS);
     } catch (error) {
-      if (error instanceof ForbiddenException || error instanceof TooManyRequestsException) throw error;
+      if (error instanceof ForbiddenException || error instanceof HttpException) throw error;
       throw new ServiceUnavailableException('Tracking ingestion is temporarily unavailable');
     }
     if ((settings.respectDnt && context.dnt === '1') || (settings.consentRequired && batch.consent !== true)) return { accepted: 0, queued: false, reason: settings.consentRequired && batch.consent !== true ? 'CONSENT_REQUIRED' : 'DO_NOT_TRACK' };
