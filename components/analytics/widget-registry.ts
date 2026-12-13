@@ -132,6 +132,10 @@ const SOCIAL_PLATFORMS: PlatformId[] = [
   "x",
   "youtube",
   "linkedin",
+  "pinterest",
+  "threads",
+  "snapchat_public_profile",
+  "snapchat_ads",
 ];
 
 /**

@@ -41,6 +41,13 @@ export interface OAuthStatePayload {
    * legacy value from an in-flight flow.
    */
   cv?: string;
+  /**
+   * Discovery mode: the callback must NOT auto-store every discovered account;
+   * it creates a short-lived selection the person completes explicitly.
+   */
+  s?: boolean;
+  /** Reconnect mode: the discovered account updates this existing row. */
+  r?: string;
   /** Unix millis after which the state is rejected. */
   exp: number;
 }
@@ -52,7 +59,15 @@ function sign(body: string, secret: string): string {
 }
 
 export function createOAuthState(
-  input: { product: SocialProduct; workspaceId: string; userId: string; nonce: string; codeVerifier?: string },
+  input: {
+    product: SocialProduct;
+    workspaceId: string;
+    userId: string;
+    nonce: string;
+    codeVerifier?: string;
+    select?: boolean;
+    reconnectAccountId?: string;
+  },
   secret: string,
   /** Optional AES-GCM sealer so the verifier is never readable from `state`. */
   seal?: (value: string) => string,
@@ -64,6 +79,8 @@ export function createOAuthState(
     u: input.userId,
     n: input.nonce,
     ...(input.codeVerifier ? { cv: seal ? seal(input.codeVerifier) : input.codeVerifier } : {}),
+    ...(input.select ? { s: true } : {}),
+    ...(input.reconnectAccountId ? { r: input.reconnectAccountId } : {}),
     exp: Date.now() + STATE_TTL_MS,
   };
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -108,6 +125,8 @@ export function verifyOAuthState(
     !candidate.u ||
     typeof candidate.n !== 'string' ||
     !candidate.n ||
+    (candidate.s !== undefined && typeof candidate.s !== 'boolean') ||
+    (candidate.r !== undefined && (typeof candidate.r !== 'string' || !candidate.r)) ||
     typeof candidate.exp !== 'number' ||
     candidate.exp < Date.now()
   ) {

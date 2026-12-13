@@ -109,12 +109,27 @@ export class EntitlementsService {
   }
 
   async canConnectAccount(workspaceId: string, client?: Prisma.TransactionClient): Promise<boolean> {
+    return this.canConnectAccounts(workspaceId, 1, client);
+  }
+
+  /**
+   * Batch-aware variant used when a provider discovers several accounts at
+   * once (e.g. three Facebook Pages). `additional` counts the accounts that do
+   * not already have an active row; existing accounts being reconnected never
+   * consume another seat.
+   */
+  async canConnectAccounts(
+    workspaceId: string,
+    additional: number,
+    client?: Prisma.TransactionClient,
+  ): Promise<boolean> {
     const db = this.db(client);
     const [{ limits }, used] = await Promise.all([
       this.snapshot(workspaceId, client),
       db.connectedAccount.count({ where: { workspaceId, deletedAt: null } }),
     ]);
-    return this.withinLimit(used, limits.connectedAccounts);
+    const wanted = used + Math.max(0, Math.floor(additional));
+    return limits.connectedAccounts <= 0 || wanted <= limits.connectedAccounts;
   }
 
   async canInviteMember(workspaceId: string, client?: Prisma.TransactionClient): Promise<boolean> {
@@ -171,7 +186,17 @@ export class EntitlementsService {
   }
 
   async assertCanConnectAccount(workspaceId: string, client?: Prisma.TransactionClient): Promise<void> {
-    if (!(await this.canConnectAccount(workspaceId, client))) throw new ConflictException('The connected account limit for this plan has been reached');
+    await this.assertCanConnectAccounts(workspaceId, 1, client);
+  }
+
+  async assertCanConnectAccounts(
+    workspaceId: string,
+    additional: number,
+    client?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (!(await this.canConnectAccounts(workspaceId, additional, client))) {
+      throw new ConflictException('The connected account limit for this plan has been reached');
+    }
   }
 
   async assertCanInviteMember(workspaceId: string, client?: Prisma.TransactionClient): Promise<void> {

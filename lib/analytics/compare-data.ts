@@ -257,6 +257,10 @@ const PLATFORM_SCALE: Record<PlatformId, number> = {
   x: 0.4,
   youtube: 1.8,
   linkedin: 0.55,
+  pinterest: 0.9,
+  threads: 0.75,
+  snapchat_public_profile: 0.6,
+  snapchat_ads: 0.45,
   website: 2.6,
 };
 

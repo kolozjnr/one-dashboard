@@ -211,7 +211,7 @@ export class SocialInsightsService {
 
     const metrics = [...results.values()];
     await this.persistPosts(account, { videos, posts });
-    await this.persist(account, range, metrics);
+    await this.persist(account, range, metrics, unsupported);
     return { metrics, unsupported, range };
   }
 
@@ -401,13 +401,19 @@ export class SocialInsightsService {
 
   // --- persistence -----------------------------------------------------------
 
-  private async persist(account: SyncableSocialAccount, range: InsightsRange, metrics: MetricValue[]): Promise<void> {
+  private async persist(
+    account: SyncableSocialAccount,
+    range: InsightsRange,
+    metrics: MetricValue[],
+    unsupported: UnsupportedMetric[],
+  ): Promise<void> {
     await persistAccountMetrics(this.prisma, account, range, metrics, {
       jobType: 'social.insights',
       labelFor: (key) => METRIC_LABELS[key] ?? key,
       aggregationFor: (key) => SPECS[account.product]?.find((spec) => spec.key === key)?.aggregation ?? 'sum',
       redact: redactProviderSecrets,
       loggerLabel: 'SocialInsightsService',
+      unsupported,
     });
   }
 

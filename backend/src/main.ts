@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ValidationError } from 'class-validator';
 import cookieParser = require('cookie-parser');
+import express = require('express');
 import { AppModule } from './app.module';
 import { ApiEnvelopeInterceptor } from './common/http/api-envelope.interceptor';
 import { ApiExceptionFilter } from './common/filters/api-exception.filter';
@@ -26,6 +27,7 @@ async function bootstrap(): Promise<void> {
   const config = app.get(ConfigService);
   app.enableShutdownHooks();
   app.use(cookieParser());
+  app.use(express.text({ type: 'text/plain', limit: '100kb' }));
   const origins = config.getOrThrow<string>('CORS_ORIGIN')
     .split(',')
     .map((origin) => origin.trim());

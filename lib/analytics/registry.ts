@@ -14,45 +14,55 @@ import type {
  * platform definitions below. Adding a metric for a new network never
  * requires touching the dashboard layout — the grids, chart selector and
  * content table all derive from this file.
+ *
+ * This is display metadata only. The canonical definition (semantics,
+ * aggregation, per-platform support and engagement-rate formulas) lives in
+ * `backend/src/modules/analytics/metric-registry.ts`; the backend never merges
+ * metrics whose meaning differs.
  */
 
 export const METRICS: Record<string, MetricDef> = {
   /* ---------- universal (shown when a selected source supports them) ---------- */
   followers: {
     id: "followers",
-    label: "Total Followers / Subscribers",
+    label: "Followers / Subscribers",
     format: "number",
-    description: "Combined audience size across the selected accounts.",
+    description:
+      "Platform-reported audience size for the selected accounts. Counts are not deduplicated across platforms; a YouTube subscriber is not an Instagram follower.",
   },
   impressions: {
     id: "impressions",
-    label: "Total Impressions / Views",
+    label: "Impressions",
     format: "compact",
-    description: "How many times your content was served in the selected period.",
+    description: "Times content was served or displayed. Views and video plays are tracked separately.",
   },
   reach: {
     id: "reach",
-    label: "Total Reach",
+    label: "Reach",
     format: "compact",
-    description: "Unique accounts that saw your content at least once.",
+    description:
+      "Platform-reported reach summed across accounts. This is not a deduplicated people count, and daily uniques are not a multi-day unique total.",
   },
   engagement: {
     id: "engagement",
-    label: "Total Engagement",
+    label: "Engagement",
     format: "compact",
-    description: "Likes, comments, shares, saves and clicks combined.",
+    description:
+      "Engagement actions reported by the platforms. The components differ by provider, so use engagement rate for comparisons.",
   },
   engagementRate: {
     id: "engagementRate",
     label: "Engagement Rate",
     format: "percent",
-    description: "Engagement divided by reach, averaged across accounts.",
+    description:
+      "Weighted by each platform's own denominator (reach, views or impressions); never an unweighted average of platform percentages.",
   },
   audienceGrowth: {
     id: "audienceGrowth",
     label: "Audience Growth",
     format: "number",
-    description: "Net followers gained during the selected period.",
+    description:
+      "Net followers gained during the selected period, derived from follower history when the provider does not report the delta.",
   },
   postsPublished: {
     id: "postsPublished",
@@ -66,7 +76,7 @@ export const METRICS: Record<string, MetricDef> = {
     id: "views",
     label: "Views",
     format: "compact",
-    description: "Video plays across the selected accounts.",
+    description: "Plays or views reported by the platform. A view is not an impression unless the provider defines it that way.",
   },
   sessions: {
     id: "sessions",
@@ -78,7 +88,7 @@ export const METRICS: Record<string, MetricDef> = {
     id: "visitors",
     label: "Website Visitors",
     format: "compact",
-    description: "Unique people who visited your website.",
+    description: "Unique people reported by the website property.",
   },
   conversions: {
     id: "conversions",
@@ -214,6 +224,24 @@ export const METRICS: Record<string, MetricDef> = {
     format: "percent",
     description: "Impressions that turned into a view.",
   },
+  trafficSources: {
+    id: "trafficSources",
+    label: "Traffic Sources",
+    format: "text",
+    description: "Where views came from in the period.",
+  },
+  audienceInsights: {
+    id: "audienceInsights",
+    label: "Audience Insights",
+    format: "text",
+    description: "Age and gender share of the audience.",
+  },
+  revenue: {
+    id: "revenue",
+    label: "Estimated Revenue",
+    format: "number",
+    description: "Estimated revenue reported by YouTube when the monetary scope is granted.",
+  },
 
   /* ---------- LinkedIn ---------- */
   pageVisitors: {
@@ -223,6 +251,12 @@ export const METRICS: Record<string, MetricDef> = {
     description: "Visits to the company page.",
   },
   clicks: { id: "clicks", label: "Clicks", format: "number", description: "Clicks on page content." },
+  reactions: {
+    id: "reactions",
+    label: "Reactions",
+    format: "number",
+    description: "Reactions received on your content.",
+  },
   followerGrowth: {
     id: "followerGrowth",
     label: "Follower Growth",
@@ -248,6 +282,123 @@ export const METRICS: Record<string, MetricDef> = {
     label: "Page Views",
     format: "compact",
     description: "Total pages viewed on your website.",
+  },
+
+  /* ---------- Pinterest ---------- */
+  monthlyViews: {
+    id: "monthlyViews",
+    label: "Monthly Views",
+    format: "compact",
+    description: "Profile views Pinterest reports for the account.",
+  },
+  totalPins: {
+    id: "totalPins",
+    label: "Total Pins",
+    format: "number",
+    description: "Pins saved to the account.",
+  },
+  pinClicks: {
+    id: "pinClicks",
+    label: "Pin Clicks",
+    format: "number",
+    description: "Clicks that open a pin.",
+  },
+  outboundClicks: {
+    id: "outboundClicks",
+    label: "Outbound Clicks",
+    format: "number",
+    description: "Clicks that leave Pinterest for your destination.",
+  },
+  topPinImpressions: {
+    id: "topPinImpressions",
+    label: "Top Pin Impressions",
+    format: "compact",
+    description: "Impressions across the account's highest-ranked pins — not an account total.",
+  },
+  topPinSaves: {
+    id: "topPinSaves",
+    label: "Top Pin Saves",
+    format: "number",
+    description: "Saves across the account's highest-ranked pins.",
+  },
+  topPinClicks: {
+    id: "topPinClicks",
+    label: "Top Pin Clicks",
+    format: "number",
+    description: "Pin clicks across the account's highest-ranked pins.",
+  },
+  topPinOutboundClicks: {
+    id: "topPinOutboundClicks",
+    label: "Top Pin Outbound Clicks",
+    format: "number",
+    description: "Outbound clicks across the account's highest-ranked pins.",
+  },
+  paidImpressions: {
+    id: "paidImpressions",
+    label: "Paid Impressions",
+    format: "compact",
+    description: "Impressions attributed to paid promotion.",
+  },
+
+  /* ---------- Threads ---------- */
+  likes: { id: "likes", label: "Likes", format: "number", description: "Likes received." },
+  quotes: {
+    id: "quotes",
+    label: "Quotes",
+    format: "number",
+    description: "Times your posts were quoted.",
+  },
+  postViews: {
+    id: "postViews",
+    label: "Recent Post Views",
+    format: "compact",
+    description: "Views across the most recent sampled posts.",
+  },
+  postEngagement: {
+    id: "postEngagement",
+    label: "Recent Post Engagement",
+    format: "number",
+    description: "Likes, replies, reposts and quotes across the most recent sampled posts.",
+  },
+
+  /* ---------- Snapchat Public Profile (organic) ---------- */
+  storyReach: {
+    id: "storyReach",
+    label: "Story Reach",
+    format: "compact",
+    description: "Unique viewers of your stories.",
+  },
+  storySubscribes: {
+    id: "storySubscribes",
+    label: "Story Subscribes",
+    format: "number",
+    description: "Story subscribes attributed to the profile.",
+  },
+  spotlightViews: {
+    id: "spotlightViews",
+    label: "Spotlight Views",
+    format: "compact",
+    description: "Views on Spotlight content.",
+  },
+  spotlightReach: {
+    id: "spotlightReach",
+    label: "Spotlight Reach",
+    format: "compact",
+    description: "Unique viewers of Spotlight content.",
+  },
+  savedStoryViews: {
+    id: "savedStoryViews",
+    label: "Saved Story Views",
+    format: "compact",
+    description: "Views on saved stories.",
+  },
+
+  /* ---------- Snapchat Ads (paid) ---------- */
+  adSpend: {
+    id: "adSpend",
+    label: "Ad Spend",
+    format: "number",
+    description: "Amount spent on paid campaigns in the account currency.",
   },
 };
 
@@ -408,6 +559,49 @@ const LINKEDIN_CONTENT: ContentColumn[] = [
   { key: "engagementRate", label: "Engagement Rate", type: "rate", align: "right" },
 ];
 
+const PINTEREST_CONTENT: ContentColumn[] = [
+  { key: "thumb", label: "Thumbnail", type: "thumb" },
+  { key: "title", label: "Pin Title", type: "text" },
+  { key: "publishedAt", label: "Published Date", type: "date" },
+  { key: "impressions", label: "Impressions", type: "number", align: "right" },
+  { key: "saves", label: "Saves", type: "number", align: "right" },
+  { key: "pinClicks", label: "Pin Clicks", type: "number", align: "right" },
+  { key: "outboundClicks", label: "Outbound Clicks", type: "number", align: "right" },
+  { key: "videoViews", label: "Video Views", type: "number", align: "right" },
+];
+
+const THREADS_CONTENT: ContentColumn[] = [
+  { key: "content", label: "Post Content", type: "text" },
+  { key: "publishedAt", label: "Published Date", type: "date" },
+  { key: "views", label: "Views", type: "number", align: "right" },
+  { key: "likes", label: "Likes", type: "number", align: "right" },
+  { key: "replies", label: "Replies", type: "number", align: "right" },
+  { key: "reposts", label: "Reposts", type: "number", align: "right" },
+  { key: "quotes", label: "Quotes", type: "number", align: "right" },
+  { key: "shares", label: "Shares", type: "number", align: "right" },
+];
+
+const SNAPCHAT_PROFILE_CONTENT: ContentColumn[] = [
+  { key: "thumb", label: "Thumbnail", type: "thumb" },
+  { key: "title", label: "Story", type: "text" },
+  { key: "publishedAt", label: "Published Date", type: "date" },
+  { key: "storyViews", label: "Story Views", type: "number", align: "right" },
+  { key: "storyReach", label: "Story Reach", type: "number", align: "right" },
+  { key: "replies", label: "Replies", type: "number", align: "right" },
+  { key: "shares", label: "Shares", type: "number", align: "right" },
+];
+
+const SNAPCHAT_ADS_CONTENT: ContentColumn[] = [
+  { key: "thumb", label: "Creative", type: "thumb" },
+  { key: "title", label: "Campaign", type: "text" },
+  { key: "publishedAt", label: "Published Date", type: "date" },
+  { key: "impressions", label: "Impressions", type: "number", align: "right" },
+  { key: "reach", label: "Reach", type: "number", align: "right" },
+  { key: "clicks", label: "Clicks", type: "number", align: "right" },
+  { key: "conversions", label: "Conversions", type: "number", align: "right" },
+  { key: "adSpend", label: "Ad Spend", type: "number", align: "right" },
+];
+
 export const PLATFORMS: Record<PlatformId, PlatformDefinition> = {
   instagram: {
     id: "instagram",
@@ -513,7 +707,7 @@ export const PLATFORMS: Record<PlatformId, PlatformDefinition> = {
       "audienceGrowth",
       "postsPublished",
     ],
-    custom: ["watchHours", "subscriberSources", "avgViewDuration", "clickThroughRate"],
+    custom: ["watchHours", "subscriberSources", "avgViewDuration", "clickThroughRate", "trafficSources", "audienceInsights", "revenue"],
     chart: ["followers", "views", "impressions", "engagement", "engagementRate"],
     content: YOUTUBE_CONTENT,
     contentTypes: ["Video", "Short", "Live"],
@@ -536,6 +730,74 @@ export const PLATFORMS: Record<PlatformId, PlatformDefinition> = {
     chart: ["followers", "impressions", "reach", "engagement", "engagementRate"],
     content: LINKEDIN_CONTENT,
     contentTypes: ["Post", "Article", "Video"],
+  },
+  pinterest: {
+    id: "pinterest",
+    label: "Pinterest",
+    color: "#E60023",
+    domain: "pinterest.com",
+    // Pinterest reports no deduplicated organic reach and no period audience
+    // growth; those cards are hidden rather than filled with invented data.
+    universal: ["followers", "impressions", "engagement", "engagementRate"],
+    custom: [
+      "saves",
+      "pinClicks",
+      "outboundClicks",
+      "videoViews",
+      "monthlyViews",
+      "totalPins",
+      "topPinImpressions",
+      "topPinSaves",
+      "topPinClicks",
+      "topPinOutboundClicks",
+    ],
+    chart: ["followers", "impressions", "engagement", "engagementRate"],
+    content: PINTEREST_CONTENT,
+    contentTypes: ["Pin", "Video Pin", "Idea Pin"],
+  },
+  threads: {
+    id: "threads",
+    label: "Threads",
+    color: "#111827",
+    domain: "threads.net",
+    universal: ["followers", "engagement", "engagementRate", "audienceGrowth", "postsPublished"],
+    custom: ["views", "likes", "replies", "reposts", "quotes", "shares", "postViews", "postEngagement"],
+    chart: ["followers", "views", "engagement", "engagementRate"],
+    content: THREADS_CONTENT,
+    contentTypes: ["Post", "Reply", "Thread"],
+  },
+  snapchat_public_profile: {
+    id: "snapchat_public_profile",
+    label: "Snapchat Public Profile",
+    color: "#FFFC00",
+    domain: "snapchat.com",
+    universal: ["followers", "impressions", "reach", "engagement", "engagementRate", "audienceGrowth"],
+    custom: [
+      "storyViews",
+      "storyReach",
+      "storySubscribes",
+      "spotlightViews",
+      "spotlightReach",
+      "savedStoryViews",
+      "replies",
+      "shares",
+    ],
+    chart: ["followers", "impressions", "reach", "engagement", "engagementRate"],
+    content: SNAPCHAT_PROFILE_CONTENT,
+    contentTypes: ["Story", "Spotlight", "Saved Story"],
+  },
+  snapchat_ads: {
+    id: "snapchat_ads",
+    label: "Snapchat Ads",
+    color: "#F2C200",
+    domain: "snapchat.com",
+    // Advertising reach and swipes are paid performance, never organic
+    // audience data. The two Snapchat platforms stay separate end to end.
+    universal: ["impressions", "reach", "engagementRate"],
+    custom: ["adSpend", "clicks", "conversions", "videoViews"],
+    chart: ["impressions", "reach", "engagementRate", "conversions"],
+    content: SNAPCHAT_ADS_CONTENT,
+    contentTypes: ["Snap Ad", "Story Ad", "Collection Ad"],
   },
   website: {
     id: "website",

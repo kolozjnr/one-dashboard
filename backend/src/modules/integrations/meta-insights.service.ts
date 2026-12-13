@@ -52,10 +52,22 @@ export interface UnsupportedMetric {
   reason: string;
 }
 
+/**
+ * Non-metric content retrieved alongside a sync (top artists, channel names,
+ * ...). Kept out of the metric model so Spotify/Slack are never squeezed into
+ * a follower/post shape; the value is presentation-only and is not persisted.
+ */
+export interface InsightsDetailGroup {
+  label: string;
+  items: string[];
+}
+
 export interface InsightsResult {
   metrics: MetricValue[];
   unsupported: UnsupportedMetric[];
   range: InsightsRange;
+  /** Optional retrieved content lists (provider-specific, read-only). */
+  details?: InsightsDetailGroup[];
 }
 
 type SpecSource = 'ig-insights' | 'ig-profile' | 'ig-media' | 'ig-count' | 'fb-insights' | 'fb-profile' | 'fb-count';
@@ -79,6 +91,7 @@ export const METRIC_LABELS: Record<string, string> = {
   reach: 'Total Reach',
   engagement: 'Total Engagement',
   audienceGrowth: 'Audience Growth',
+  engagementRate: 'Engagement Rate',
   postsPublished: 'Posts Published',
   saves: 'Saves',
   profileVisits: 'Profile Visits',
@@ -95,6 +108,49 @@ export const METRIC_LABELS: Record<string, string> = {
   pageVisits: 'Page Visits',
   linkClicks: 'Link Clicks',
   audienceDemographics: 'Audience Demographics',
+  watchHours: 'Watch Hours',
+  avgViewDuration: 'Average View Duration',
+  clickThroughRate: 'Click-through Rate',
+  subscriberSources: 'Subscriber Sources',
+  trafficSources: 'Traffic Sources',
+  audienceInsights: 'Audience Insights',
+  revenue: 'Estimated Revenue',
+  reactions: 'Reactions',
+  followerGrowth: 'Follower Growth',
+  pageVisitors: 'Page Visitors',
+  clicks: 'Clicks',
+  monthlyViews: 'Monthly Views',
+  totalPins: 'Total Pins',
+  boards: 'Boards',
+  pinClicks: 'Pin Clicks',
+  outboundClicks: 'Outbound Clicks',
+  topPinImpressions: 'Top Pin Impressions',
+  topPinSaves: 'Top Pin Saves',
+  topPinClicks: 'Top Pin Clicks',
+  topPinOutboundClicks: 'Top Pin Outbound Clicks',
+  adSpend: 'Ad Spend',
+  paidImpressions: 'Paid Impressions',
+  storyReach: 'Story Reach',
+  storySubscribes: 'Story Subscribes',
+  spotlightViews: 'Spotlight Views',
+  spotlightReach: 'Spotlight Reach',
+  savedStoryViews: 'Saved Story Views',
+  quotes: 'Quotes',
+  replies: 'Replies',
+  reposts: 'Reposts',
+  conversions: 'Conversions',
+  postViews: 'Recent Post Views',
+  postEngagement: 'Recent Post Engagement',
+  // Spotify — library/listening inventory, never artist analytics.
+  playlists: 'Playlists',
+  savedTracks: 'Saved Tracks',
+  savedAlbums: 'Saved Albums',
+  recentlyPlayed: 'Recently Played (sample)',
+  profileFollowers: 'Spotify Profile Followers',
+  // Slack — workspace/channel inventory, never message content.
+  channels: 'Accessible Public Channels',
+  activeChannels: 'Active Public Channels',
+  messages: 'Messages In Sampled Channels',
 };
 
 const INSTAGRAM_SPECS: MetricSpec[] = [
@@ -222,7 +278,7 @@ export class MetaInsightsService {
     }
 
     const metrics = [...results.values()];
-    await this.persist(account, range, metrics);
+    await this.persist(account, range, metrics, unsupported);
     return { metrics, unsupported, range };
   }
 
@@ -404,13 +460,19 @@ export class MetaInsightsService {
 
   // --- persistence -----------------------------------------------------------
 
-  private async persist(account: SyncableAccount, range: InsightsRange, metrics: MetricValue[]): Promise<void> {
+  private async persist(
+    account: SyncableAccount,
+    range: InsightsRange,
+    metrics: MetricValue[],
+    unsupported: UnsupportedMetric[],
+  ): Promise<void> {
     await persistAccountMetrics(this.prisma, account, range, metrics, {
       jobType: 'meta.insights',
       labelFor: (key) => METRIC_LABELS[key] ?? key,
       aggregationFor: (key) => this.specAggregation(account.product, key),
       redact: redactSecrets,
       loggerLabel: 'MetaInsightsService',
+      unsupported,
     });
   }
 

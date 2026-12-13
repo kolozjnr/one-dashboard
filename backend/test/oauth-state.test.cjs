@@ -100,6 +100,57 @@ test('rejects an expired state', () => {
   assert.throws(() => verifyOAuthState(state, SECRET), /invalid or has expired/i);
 });
 
+test('carries the discovery and reconnect flags through the signature', () => {
+  const state = createOAuthState(
+    { ...INPUT, select: true, reconnectAccountId: 'account-1' },
+    SECRET,
+  );
+
+  const payload = verifyOAuthState(state, SECRET);
+  assert.equal(payload.s, true);
+  assert.equal(payload.r, 'account-1');
+});
+
+test('omits the discovery and reconnect flags when not requested', () => {
+  const payload = verifyOAuthState(createOAuthState(INPUT, SECRET), SECRET);
+  assert.equal(payload.s, undefined);
+  assert.equal(payload.r, undefined);
+});
+
+test('rejects a state with an empty reconnect id', () => {
+  const state = signWithoutStateHelper(
+    {
+      v: 1,
+      p: 'tiktok',
+      w: 'workspace-1',
+      u: 'user-1',
+      n: 'nonce-1',
+      r: '',
+      exp: Date.now() + 60_000,
+    },
+    SECRET,
+  );
+
+  assert.throws(() => verifyOAuthState(state, SECRET), /invalid or has expired/i);
+});
+
+test('rejects a state with a non-boolean discovery flag', () => {
+  const state = signWithoutStateHelper(
+    {
+      v: 1,
+      p: 'tiktok',
+      w: 'workspace-1',
+      u: 'user-1',
+      n: 'nonce-1',
+      s: 'yes',
+      exp: Date.now() + 60_000,
+    },
+    SECRET,
+  );
+
+  assert.throws(() => verifyOAuthState(state, SECRET), /invalid or has expired/i);
+});
+
 test('two attempts with different nonces and verifiers stay independent', () => {
   const first = createOAuthState({ ...INPUT, nonce: 'nonce-a', codeVerifier: 'verifier-a' }, SECRET);
   const second = createOAuthState({ ...INPUT, nonce: 'nonce-b', codeVerifier: 'verifier-b' }, SECRET);

@@ -1,3 +1,4 @@
+import { recordProviderResponse } from '../analytics/provider-response-capture';
 import { MetaGraphError } from './integrations.types';
 
 /**
@@ -56,6 +57,7 @@ async function toError(response: Response, body: unknown): Promise<MetaGraphErro
 }
 
 async function request(url: string, init: RequestInit): Promise<unknown> {
+  const startedAt = Date.now();
   let response: Response;
   try {
     response = await fetch(url, {
@@ -65,20 +67,29 @@ async function request(url: string, init: RequestInit): Promise<unknown> {
     });
   } catch (error) {
     const message = error instanceof Error && error.name === 'TimeoutError' ? 'Meta did not respond in time' : 'Could not reach Meta';
+    recordProviderResponse({ method: init.method ?? 'GET', url, errorKind: 'UPSTREAM', body: { message } });
     throw new MetaGraphError('UPSTREAM', message);
   }
   const text = await response.text();
+  const durationMs = Date.now() - startedAt;
   let body: unknown = null;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
     body = text;
   }
-  if (!response.ok) throw await toError(response, body);
-  if (body && typeof body === 'object' && 'error' in (body as Record<string, unknown>)) {
-    // Meta sometimes reports errors with HTTP 200.
-    throw await toError(response, body);
-  }
+  const failure = !response.ok || (body && typeof body === 'object' && 'error' in (body as Record<string, unknown>))
+    ? await toError(response, body)
+    : null;
+  recordProviderResponse({
+    method: init.method ?? 'GET',
+    url,
+    status: response.status,
+    durationMs,
+    body,
+    errorKind: failure?.kind ?? null,
+  });
+  if (failure) throw failure;
   return body;
 }
 

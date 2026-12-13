@@ -7,7 +7,7 @@
     "start": "node dist/main.js",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
-    "test": "npm run build && node --test test/pkce.test.cjs test/oauth-state.test.cjs test/tiktok-adapter.test.cjs test/integration-error.test.cjs",
+    "test": "npm run build && node --test test/pkce.test.cjs test/oauth-state.test.cjs test/entitlements.test.cjs test/tiktok-adapter.test.cjs test/integration-error.test.cjs test/youtube-adapter.test.cjs test/linkedin-adapter.test.cjs test/pinterest-adapter.test.cjs test/threads-adapter.test.cjs test/snapchat-adapter.test.cjs test/spotify-adapter.test.cjs test/slack-adapter.test.cjs test/analytics-registry.test.cjs test/analytics-normalizer.test.cjs test/analytics-aggregation.test.cjs test/provider-response-capture.test.cjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:studio": "prisma studio",

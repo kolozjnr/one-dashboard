@@ -1,3 +1,4 @@
+import { recordProviderResponse } from '../analytics/provider-response-capture';
 import { UpstreamHttpError } from './integrations.types';
 
 /**
@@ -37,7 +38,25 @@ function classify(httpStatus: number | undefined, providerCode: string | number 
   if (providerCode === 'access_token_invalid' || providerCode === 'invalid_token' || providerCode === 'scope_not_authorized') {
     return 'AUTH';
   }
+  // OAuth scope requests the app is not approved for. This is a configuration
+  // problem, not a revoked grant — never mark the account NEEDS_REAUTH for it.
+  if (providerCode === 'invalid_scope' || providerCode === 'unauthorized_scope' || providerCode === 'insufficient_scope') {
+    return 'UPSTREAM';
+  }
   if (providerCode === 'rate_limit_exceeded') return 'RATE_LIMIT';
+  // Slack Web API returns HTTP 200 with `{ ok: false, error: "..." }`. Only
+  // the token/permission-loss codes are AUTH; `missing_scope` is a deliberate
+  // configuration/consent gap and must not mark the account NEEDS_REAUTH.
+  if (
+    providerCode === 'invalid_auth' ||
+    providerCode === 'not_authed' ||
+    providerCode === 'token_expired' ||
+    providerCode === 'token_revoked' ||
+    providerCode === 'account_inactive'
+  ) {
+    return 'AUTH';
+  }
+  if (providerCode === 'ratelimited' || providerCode === 'rate_limited') return 'RATE_LIMIT';
   // TikTok Business: numeric 401xx family = token problems, 400xx = bad request.
   if (typeof providerCode === 'number' && providerCode >= 40100 && providerCode < 40200) return 'AUTH';
   // X OAuth token endpoint: string grant errors.
@@ -61,12 +80,19 @@ interface ProviderErrorBody {
   title?: string;
   detail?: string;
   errors?: Array<{ message?: string; detail?: string; type?: string }>;
+  /** LinkedIn REST errors carry their own numeric code alongside `status`. */
+  serviceErrorCode?: number | string;
+  status?: number;
 }
 
 function extract(response: Response, body: unknown): UpstreamHttpError | null {
   const parsed = (typeof body === 'object' && body !== null ? body : {}) as ProviderErrorBody;
   const inner = typeof parsed.error === 'object' && parsed.error !== null ? parsed.error : undefined;
-  const providerCode = inner?.code ?? (typeof parsed.error === 'string' ? parsed.error : undefined) ?? parsed.code;
+  const providerCode =
+    inner?.code ??
+    (typeof parsed.error === 'string' ? parsed.error : undefined) ??
+    parsed.code ??
+    parsed.serviceErrorCode;
 
   const hasTikTokDisplayError = inner !== undefined;
   const hasXOAuthError = typeof parsed.error === 'string' || typeof parsed.error_description === 'string';
@@ -96,7 +122,8 @@ function extract(response: Response, body: unknown): UpstreamHttpError | null {
   );
 }
 
-async function request(url: string, init: RequestInit): Promise<unknown> {
+async function requestRaw(url: string, init: RequestInit): Promise<{ response: Response; text: string; durationMs: number }> {
+  const startedAt = Date.now();
   let response: Response;
   try {
     response = await fetch(url, {
@@ -107,9 +134,14 @@ async function request(url: string, init: RequestInit): Promise<unknown> {
   } catch (error) {
     const message =
       error instanceof Error && error.name === 'TimeoutError' ? 'The provider did not respond in time' : 'Could not reach the provider';
+    recordProviderResponse({ method: init.method ?? 'GET', url, errorKind: 'UPSTREAM', body: { message } });
     throw new UpstreamHttpError('UPSTREAM', message);
   }
-  const text = await response.text();
+  return { response, text: await response.text(), durationMs: Date.now() - startedAt };
+}
+
+async function request(url: string, init: RequestInit): Promise<unknown> {
+  const { response, text, durationMs } = await requestRaw(url, init);
   let body: unknown = null;
   try {
     body = text ? JSON.parse(text) : null;
@@ -117,6 +149,15 @@ async function request(url: string, init: RequestInit): Promise<unknown> {
     body = text;
   }
   const failure = extract(response, body);
+  // Capture before throwing: failed responses are the most useful diagnostics.
+  recordProviderResponse({
+    method: init.method ?? 'GET',
+    url,
+    status: response.status,
+    durationMs,
+    body,
+    errorKind: failure?.kind ?? null,
+  });
   if (failure) throw failure;
   return body;
 }
@@ -133,6 +174,45 @@ export async function socialGet<T>(
     target.searchParams.set(key, String(value));
   }
   return (await request(target.toString(), { method: 'GET', headers })) as T;
+}
+
+/** GET returning the raw response body (YouTube Reporting CSV downloads). */
+export async function socialGetText(
+  url: string,
+  params: Record<string, string | number | undefined | null> = {},
+  headers: Record<string, string> = {},
+): Promise<string> {
+  const target = new URL(url);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    target.searchParams.set(key, String(value));
+  }
+  const { response, text, durationMs } = await requestRaw(target.toString(), { method: 'GET', headers });
+  if (response.ok) {
+    recordProviderResponse({ method: 'GET', url: target.toString(), status: response.status, durationMs, body: text });
+    return text;
+  }
+  let body: unknown = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = text;
+  }
+  const failure = extract(response, body);
+  recordProviderResponse({
+    method: 'GET',
+    url: target.toString(),
+    status: response.status,
+    durationMs,
+    body,
+    errorKind: failure?.kind ?? 'UPSTREAM',
+  });
+  if (failure) throw failure;
+  throw new UpstreamHttpError(
+    'UPSTREAM',
+    redactProviderSecrets(text || `Provider responded with HTTP ${response.status}`),
+    response.status,
+  );
 }
 
 /** `application/x-www-form-urlencoded` POST (OAuth token endpoints). */

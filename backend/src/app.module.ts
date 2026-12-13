@@ -16,7 +16,9 @@ import { AuditModule } from './modules/audit/audit.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
+import { WebsitesModule } from './modules/websites/websites.module';
 
 @Module({
   imports: [
@@ -35,6 +37,7 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
         PORT: Joi.number().port().default(4100),
         APP_VERSION: Joi.string().default('0.1.0'),
         APP_BASE_URL: Joi.string().uri({ scheme: ['http', 'https'] }).required(),
+        TRACKING_API_URL: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
         JWT_SECRET: Joi.string().min(32).required(),
         AUTH_ACCESS_TTL_SECONDS: Joi.number().integer().min(60).default(300),
         AUTH_REFRESH_TTL_DAYS: Joi.number().integer().min(1).max(90).default(30),
@@ -133,7 +136,9 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
     PaymentsModule,
     WorkspacesModule,
     AdminModule,
+    AnalyticsModule,
     IntegrationsModule,
+    WebsitesModule,
     HealthModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

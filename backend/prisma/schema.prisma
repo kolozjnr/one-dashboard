@@ -109,12 +109,33 @@ enum IntegrationStatus {
   ERROR
 }
 
+// A short-lived account-selection session created after an OAuth callback has
+// discovered accounts. It holds the provider token material ONLY encrypted and
+// throws it away as soon as the person selects accounts, cancels, or it expires.
+enum IntegrationSelectionStatus {
+  PENDING
+  CONSUMED
+  CANCELED
+}
+
 enum SyncJobStatus {
   QUEUED
   RUNNING
   SUCCEEDED
   FAILED
   CANCELED
+}
+
+/// How a metric can be obtained for a specific account.
+/// - AVAILABLE: the provider returns it for this account type.
+/// - CONDITIONAL: returned only when a scope/option applies (e.g. revenue).
+/// - DERIVED: computed from stored history or other metrics (growth, rates).
+/// - UNAVAILABLE: the provider does not expose it; a reason is always stored.
+enum MetricAvailability {
+  AVAILABLE
+  CONDITIONAL
+  DERIVED
+  UNAVAILABLE
 }
 
 enum SupportTicketStatus {
@@ -224,8 +245,10 @@ model Workspace {
   paymentRefunds            PaymentRefund[]
   redemptions               CouponRedemption[]
   connectedAccounts         ConnectedAccount[]
+  integrationSelections     IntegrationSelection[]
   accountMetricCapabilities AccountMetricCapability[]
   analyticsSnapshots        AnalyticsSnapshot[]
+  providerResponses         ProviderResponse[]
   socialPosts               SocialPost[]
   syncJobs                  SyncJob[]
   notifications             Notification[]
@@ -599,23 +622,56 @@ model IntegrationProvider {
   createdAt    DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime                  @updatedAt @db.Timestamptz(3)
   accounts     ConnectedAccount[]
+  selections   IntegrationSelection[]
   capabilities AccountMetricCapability[]
 }
 
 model Website {
-  id          String             @id @default(uuid()) @db.Uuid
-  workspaceId String             @db.Uuid
-  name        String             @db.VarChar(160)
-  domain      String             @db.VarChar(253)
-  createdAt   DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt   DateTime           @updatedAt @db.Timestamptz(3)
-  deletedAt   DateTime?          @db.Timestamptz(3)
-  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  accounts    ConnectedAccount[]
+  id               String          @id @default(uuid()) @db.Uuid
+  workspaceId      String          @db.Uuid
+  siteId           String          @unique @default(uuid()) @db.Uuid
+  name             String          @db.VarChar(160)
+  domain           String          @db.VarChar(253)
+  trackingEnabled  Boolean         @default(false)
+  trackingSettings Json?
+  createdAt        DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @db.Timestamptz(3)
+  deletedAt        DateTime?       @db.Timestamptz(3)
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  accounts         ConnectedAccount[]
+  events           WebsiteEvent[]
 
   @@unique([workspaceId, domain])
   @@unique([workspaceId, id])
   @@index([workspaceId, deletedAt])
+}
+
+/// Privacy-minimized event facts. No IP address, cookie identifier, or raw UA is stored.
+model WebsiteEvent {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @db.Uuid
+  websiteId        String   @db.Uuid
+  eventId          String   @db.VarChar(80)
+  sessionId        String   @db.VarChar(64)
+  visitorId        String?  @db.VarChar(64)
+  eventType        String   @db.VarChar(24)
+  eventName        String?  @db.VarChar(80)
+  pagePath         String   @db.VarChar(1000)
+  pageTitle        String?  @db.VarChar(300)
+  referrerHost     String?  @db.VarChar(253)
+  deviceCategory   String   @db.VarChar(20)
+  browser          String   @db.VarChar(40)
+  operatingSystem  String   @db.VarChar(40)
+  countryCode      String?  @db.Char(2)
+  customProperties Json?
+  occurredAt       DateTime @db.Timestamptz(3)
+  receivedAt       DateTime @default(now()) @db.Timestamptz(3)
+  website          Website  @relation(fields: [workspaceId, websiteId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@unique([websiteId, eventId])
+  @@index([workspaceId, websiteId, occurredAt])
+  @@index([websiteId, sessionId, occurredAt])
+  @@index([workspaceId, websiteId, eventType, occurredAt])
 }
 
 model ConnectedAccount {
@@ -624,11 +680,26 @@ model ConnectedAccount {
   providerId            String                    @db.Uuid
   providerAccountId     String                    @db.VarChar(180)
   websiteId             String?                   @db.Uuid
+  // User-editable label; `providerDisplayName` keeps the provider's own name so
+  // a reconnect never overwrites a custom label.
   displayName           String                    @db.VarChar(180)
+  providerDisplayName   String?                   @db.VarChar(180)
+  displayNameCustomized Boolean                   @default(false)
+  username              String?                   @db.VarChar(180)
+  accountType           String?                   @db.VarChar(80)
+  profileUrl            String?
+  // Granted OAuth scopes, normalized for listing/filtering. Tokens themselves
+  // remain in credentialsCiphertext and never leave the server.
+  scopes                String[]                  @default([])
   status                IntegrationStatus         @default(PENDING)
   credentialsCiphertext String?
   credentialsExpiresAt  DateTime?                 @db.Timestamptz(3)
   lastSyncedAt          DateTime?                 @db.Timestamptz(3)
+  syncEnabled           Boolean                   @default(true)
+  lastSyncStatus        String?                   @db.VarChar(40)
+  lastSyncError         String?
+  connectedAt           DateTime?                 @db.Timestamptz(3)
+  disconnectedAt        DateTime?                 @db.Timestamptz(3)
   createdAt             DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime                  @updatedAt @db.Timestamptz(3)
   deletedAt             DateTime?                 @db.Timestamptz(3)
@@ -637,6 +708,7 @@ model ConnectedAccount {
   website               Website?                  @relation(fields: [workspaceId, websiteId], references: [workspaceId, id], onDelete: Restrict)
   capabilities          AccountMetricCapability[]
   snapshots             AnalyticsSnapshot[]
+  providerResponses     ProviderResponse[]
   posts                 SocialPost[]
   syncJobs              SyncJob[]
 
@@ -648,49 +720,126 @@ model ConnectedAccount {
   @@index([providerId, status])
 }
 
+// Pending OAuth account selection. The encrypted payload contains the token
+// material discovered during the callback; `payloadCiphertext` is cleared the
+// moment the selection is consumed or canceled.
+model IntegrationSelection {
+  id                  String                     @id @default(uuid()) @db.Uuid
+  workspaceId         String                     @db.Uuid
+  providerId          String                     @db.Uuid
+  actorId             String?                    @db.Uuid
+  product             String                     @db.VarChar(80)
+  payloadCiphertext   String?
+  scopes              String[]                   @default([])
+  status              IntegrationSelectionStatus @default(PENDING)
+  expiresAt           DateTime                   @db.Timestamptz(3)
+  consumedAt          DateTime?                  @db.Timestamptz(3)
+  createdAt           DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                   @updatedAt @db.Timestamptz(3)
+  workspace           Workspace                  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider            IntegrationProvider        @relation(fields: [providerId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, status, expiresAt])
+  @@index([providerId, status])
+}
+
+/// Canonical metric definition (the source of truth lives in
+/// `modules/analytics/metric-registry.ts`; this table stores the resolved
+/// metadata so dashboards and exports can query it without code deploys).
 model AnalyticsMetric {
-  id           String                    @id @default(uuid()) @db.Uuid
-  key          String                    @unique @db.VarChar(100)
-  name         String                    @db.VarChar(140)
-  unit         String?                   @db.VarChar(40)
-  aggregation  String                    @db.VarChar(30)
-  createdAt    DateTime                  @default(now()) @db.Timestamptz(3)
-  capabilities AccountMetricCapability[]
-  snapshots    AnalyticsSnapshot[]
+  id                    String              @id @default(uuid()) @db.Uuid
+  key                   String              @unique @db.VarChar(100)
+  name                  String              @db.VarChar(140)
+  description           String?
+  category              String              @default("other") @db.VarChar(40)
+  dataType              String              @default("count") @db.VarChar(30)
+  unit                  String?             @db.VarChar(40)
+  aggregation           String              @db.VarChar(30)
+  /// Platforms that can report this metric, using the backend product keys.
+  platforms             String[]            @default([])
+  supportedAccountTypes String[]            @default([])
+  availability          MetricAvailability  @default(AVAILABLE)
+  visualizationType     String              @default("number") @db.VarChar(30)
+  comparisonSupport     String              @default("none") @db.VarChar(30)
+  isCommon              Boolean             @default(false)
+  formula               String?
+  createdAt             DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime            @updatedAt @db.Timestamptz(3)
+  capabilities          AccountMetricCapability[]
+  snapshots             AnalyticsSnapshot[]
 }
 
 model AccountMetricCapability {
-  id          String              @id @default(uuid()) @db.Uuid
-  workspaceId String              @db.Uuid
-  providerId  String              @db.Uuid
-  metricId    String              @db.Uuid
-  accountId   String              @db.Uuid
-  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  provider    IntegrationProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  metric      AnalyticsMetric     @relation(fields: [metricId], references: [id], onDelete: Cascade)
-  account     ConnectedAccount    @relation(fields: [workspaceId, providerId, accountId], references: [workspaceId, providerId, id], onDelete: Cascade)
+  id             String             @id @default(uuid()) @db.Uuid
+  workspaceId    String             @db.Uuid
+  providerId     String             @db.Uuid
+  metricId       String             @db.Uuid
+  accountId      String             @db.Uuid
+  availability   MetricAvailability @default(AVAILABLE)
+  /// Why a metric is unavailable/conditional for this account. Never a token,
+  /// payload or provider secret — a safe, human-readable explanation.
+  reason         String?
+  lastObservedAt DateTime?          @db.Timestamptz(3)
+  workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider       IntegrationProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  metric         AnalyticsMetric    @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  account        ConnectedAccount   @relation(fields: [workspaceId, providerId, accountId], references: [workspaceId, providerId, id], onDelete: Cascade)
 
   @@unique([workspaceId, providerId, metricId, accountId])
   @@index([workspaceId, metricId])
 }
 
 model AnalyticsSnapshot {
-  id          String           @id @default(uuid()) @db.Uuid
-  workspaceId String           @db.Uuid
-  accountId   String           @db.Uuid
-  metricId    String           @db.Uuid
-  periodStart DateTime         @db.Timestamptz(3)
-  periodEnd   DateTime         @db.Timestamptz(3)
-  value       Decimal          @db.Decimal(24, 6)
-  dimensions  Json?
-  collectedAt DateTime         @default(now()) @db.Timestamptz(3)
-  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  account     ConnectedAccount @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
-  metric      AnalyticsMetric  @relation(fields: [metricId], references: [id], onDelete: Restrict)
+  id               String           @id @default(uuid()) @db.Uuid
+  workspaceId      String           @db.Uuid
+  accountId        String           @db.Uuid
+  metricId         String           @db.Uuid
+  periodStart      DateTime         @db.Timestamptz(3)
+  periodEnd        DateTime         @db.Timestamptz(3)
+  value            Decimal          @db.Decimal(24, 6)
+  dimensions       Json?
+  /// Where the value came from (provider, provider metric name, adapter,
+  /// retrieval timestamp). Kept per observation so a reprocessed snapshot
+  /// remains traceable.
+  source           Json?
+  /// account | content | platform | workspace
+  aggregationLevel String           @default("account") @db.VarChar(30)
+  collectedAt      DateTime         @default(now()) @db.Timestamptz(3)
+  workspace        Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account          ConnectedAccount @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+  metric           AnalyticsMetric  @relation(fields: [metricId], references: [id], onDelete: Restrict)
 
   @@unique([workspaceId, accountId, metricId, periodStart, periodEnd])
   @@index([workspaceId, metricId, periodStart])
   @@index([accountId, periodStart])
+}
+
+/// Selectively stored provider responses for debugging and reprocessing.
+/// Payloads are sanitized before they reach this table: tokens, authorization
+/// headers, cookies and other credential material are removed recursively.
+model ProviderResponse {
+  id          String           @id @default(uuid()) @db.Uuid
+  workspaceId String           @db.Uuid
+  accountId   String?          @db.Uuid
+  providerKey String           @db.VarChar(80)
+  product     String?          @db.VarChar(80)
+  method      String           @db.VarChar(10)
+  /// Origin + path + non-sensitive query keys. Sensitive query values are
+  /// redacted before the endpoint is stored.
+  endpoint    String           @db.VarChar(600)
+  httpStatus  Int?
+  durationMs  Int?
+  errorKind   String?          @db.VarChar(40)
+  payload     Json?
+  payloadSize Int              @default(0)
+  truncated   Boolean          @default(false)
+  collectedAt DateTime         @default(now()) @db.Timestamptz(3)
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account     ConnectedAccount? @relation(fields: [workspaceId, accountId], references: [workspaceId, id], onDelete: Cascade)
+
+  @@index([workspaceId, accountId, collectedAt])
+  @@index([workspaceId, providerKey, collectedAt])
+  @@index([workspaceId, errorKind, collectedAt])
 }
 
 model SocialPost {

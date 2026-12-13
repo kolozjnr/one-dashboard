@@ -1,9 +1,18 @@
-# Social integrations (TikTok + X)
+# Social integrations (TikTok, X, YouTube, LinkedIn, Pinterest, Threads, Snapchat)
 
-TikTok and X live in the same module as the Meta flows
-(`backend/src/modules/integrations/`) behind the same provider-neutral
-contracts (`integrations.types.ts`), but each provider keeps its own adapter,
-its own token rules and its own honest answer about which metrics exist.
+TikTok, X, YouTube, LinkedIn, Pinterest, Threads and Snapchat live in the same
+module as the Meta flows (`backend/src/modules/integrations/`) behind the same
+provider-neutral contracts (`integrations.types.ts`), but each provider keeps
+its own adapter, its own token rules and its own honest answer about which
+metrics exist. YouTube, LinkedIn, Pinterest, Threads and Snapchat have their
+own documents: `youtube-integrations.md`, `linkedin-integrations.md`,
+`pinterest-integrations.md`, `threads-integrations.md` and
+`snapchat-integrations.md`.
+
+Spotify and Slack reuse the same OAuth plumbing (signed state, vault,
+per-provider callbacks) but are **not** social networks and are documented
+separately: `spotify-integrations.md` and `slack-integrations.md`. They never
+inherit the follower/post metric model.
 
 Read `meta-integrations.md` first — the layering (stateless adapters, signed
 state, vault, discovered-not-assumed metrics, no token ever crossing the
@@ -96,6 +105,45 @@ OAuth 1.0a user context).
   try again later"* instead of a failed sync, and no paid-tier assumption is
   made anywhere: entitlement is read from what X actually returns.
 
+## Pinterest: organic plus optional ads, never merged
+
+Pinterest is one product (`pinterest`) with an optional paid extension. The
+default scopes are `user_accounts:read`, `boards:read` and `pins:read`;
+`ads:read` is added **per authorization** only when the person opts into paid
+ads reporting (`includeAds: true`). The callback reads the granted scope list
+from the token response and only then discovers ad accounts. Ad-account rows
+carry a `pinterest_ad:` provider-id prefix so organic and paid identifiers can
+never collide. Organic snapshots never contain paid metrics and vice versa.
+See `pinterest-integrations.md`.
+
+## Threads: official API, read-only
+
+Threads uses its **own** app id/secret (`THREADS_APP_ID` /
+`THREADS_APP_SECRET`), authorize at `threads.com/oauth/authorize`, and the
+short-lived token (1 hour) is immediately exchanged for a long-lived token (60
+days) at `graph.threads.net`. Only `threads_basic` and
+`threads_manage_insights` are requested; publishing and reply scopes are
+deliberately absent. `followers_count` is fetched separately because it does
+not accept `since`/`until`, and audience growth is reported as unsupported
+rather than estimated. See `threads-integrations.md`.
+
+## Snapchat: two products, one callback, zero blending
+
+Snapchat Public Profile (organic) and Snapchat Ads (Marketing) are **separate
+products with separate apps/scopes**:
+
+| Product | Scope | Host | Data |
+| --- | --- | --- | --- |
+| `snapchat_public_profile` | `snapchat-profile-api` | `businessapi.snapchat.com` | profile, views/viewers, subscribers, story/spotlight stats |
+| `snapchat_ads` | `snapchat-marketing-api` | `adsapi.snapchat.com` | advertiser spend, paid impressions/reach, clicks/swipes, conversions, video views |
+
+Marketing API access never implies organic Snap analytics access. Each
+product has its own insights service, and the two datasets are never combined.
+Credentials use `SNAPCHAT_PROFILE_*` / `SNAPCHAT_ADS_*`, falling back to the
+shared `SNAPCHAT_CLIENT_ID` / `SNAPCHAT_CLIENT_SECRET`. Both products share
+`/auth/snapchat/callback`; the signed state carries the product. See
+`snapchat-integrations.md`.
+
 ## Environment
 
 See `backend/.env.example`. All variables are optional; an unset product is
@@ -108,19 +156,34 @@ TIKTOK_BUSINESS_APP_ID / TIKTOK_BUSINESS_SECRET / TIKTOK_BUSINESS_REDIRECT_URI
 X_CLIENT_ID / X_CLIENT_SECRET / X_REDIRECT_URI      (X_CONSUMER_KEY/X_SECRET_KEY are accepted as aliases)
 X_BEARER_TOKEN                                      (app-only; never for user reads)
 X_OAUTH1_ACCESS_TOKEN / X_OAUTH1_ACCESS_SECRET      (optional strategy)
+PINTEREST_CLIENT_ID / PINTEREST_CLIENT_SECRET / PINTEREST_REDIRECT_URI
+THREADS_APP_ID / THREADS_APP_SECRET / THREADS_REDIRECT_URI
+SNAPCHAT_PROFILE_CLIENT_ID / SNAPCHAT_PROFILE_CLIENT_SECRET
+SNAPCHAT_ADS_CLIENT_ID / SNAPCHAT_ADS_CLIENT_SECRET
+SNAPCHAT_CLIENT_ID / SNAPCHAT_CLIENT_SECRET          (shared fallback)
+SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET / SPOTIFY_REDIRECT_URI
+SLACK_CLIENT_ID / SLACK_CLIENT_SECRET / SLACK_REDIRECT_URI
 ```
 
 Redirect URIs (absolute, on `APP_BASE_URL`):
 
 - `{APP_BASE_URL}/auth/tiktok/callback` — Display **and** Business
 - `{APP_BASE_URL}/auth/x/callback`
+- `{APP_BASE_URL}/auth/youtube/callback`
+- `{APP_BASE_URL}/auth/linkedin/callback` — member **and** Page
+- `{APP_BASE_URL}/auth/pinterest/callback` — organic account and optional ad accounts
+- `{APP_BASE_URL}/auth/threads/callback`
+- `{APP_BASE_URL}/auth/snapchat/callback` — Public Profile **and** Ads
+- `{APP_BASE_URL}/auth/spotify/callback` — Spotify Web API (not a social network)
+- `{APP_BASE_URL}/auth/slack/callback` — Slack workspace (not a social network)
 
 ## Flow
 
 Identical shape to Meta: `POST /workspaces/:id/integrations/authorize`
-returns the provider URL, the browser comes back to `/auth/{tiktok,x}/callback`,
-and only `code`/`state`/`error*` are forwarded to
-`GET /api/v1/integrations/{tiktok,x}/callback`. That endpoint verifies the
+returns the provider URL, the browser comes back to
+`/auth/{tiktok,x,youtube,linkedin,pinterest,threads,snapchat,spotify,slack}/callback`, and
+only `code`/`state`/`error*` are forwarded to
+`GET /api/v1/integrations/{tiktok,x,youtube,linkedin,pinterest,threads,snapchat,spotify,slack}/callback`. That endpoint verifies the
 signed state (workspace, user, product, PKCE verifier), exchanges the code,
 discovers accounts, seals the bag in the vault and returns a same-origin
 `redirectUrl` carrying `?socialOAuth=…&product=…&code=…` — which

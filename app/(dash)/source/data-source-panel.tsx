@@ -30,6 +30,7 @@ const PLATFORMS: Platform[] = [
   { id: "vimeo", name: "Vimeo", domain: "vimeo.com" },
   { id: "tumblr", name: "Tumblr", domain: "tumblr.com" },
   { id: "snapchat", name: "Snapchat", domain: "snapchat.com" },
+  { id: "threads", name: "Threads", domain: "threads.net" },
   { id: "telegram", name: "Telegram", domain: "telegram.org" },
   { id: "medium", name: "Medium", domain: "medium.com" },
   { id: "substack", name: "Substack", domain: "substack.com" },
@@ -232,8 +233,8 @@ export default function DataSourcePanel() {
         </PageButton>
       </nav>
 
-      {/* Connect modal — Instagram/Facebook run the real Meta OAuth flow;
-          the remaining platforms are still placeholder connects. The key
+      {/* Connect modal — platforms backed by the integrations module run the
+          real OAuth flow; the rest are still placeholder connects. The key
           remounts the modal per platform so connect state resets cleanly. */}
       <ConnectModal
         key={modalPlatform?.id ?? "modal"}
@@ -286,6 +287,8 @@ function ConnectModal({
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [includePinterestAds, setIncludePinterestAds] = useState(false);
+  const [includeSlackActivity, setIncludeSlackActivity] = useState(false);
 
   useEffect(() => {
     if (!platform) return;
@@ -296,23 +299,41 @@ function ConnectModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [platform, onClose]);
 
+  // The parent remounts this modal per platform (`key={platform.id}`), so
+  // least-privilege options and errors reset without an in-effect setState.
+
   if (!platform) return null;
 
   const isWebsite = platform.id === "website";
-  // Instagram, Facebook, TikTok and X are real OAuth flows (see
+  // Instagram, Facebook, TikTok, X, YouTube, LinkedIn, Pinterest, Threads,
+  // Snapchat, Spotify and Slack are real OAuth flows (see
   // lib/integrations/social); every other platform still uses the placeholder.
-  const socialProduct: SocialProduct | null =
-    isSocialProduct(platform.id) && platform.id !== "tiktok_business" ? platform.id : null;
+  // LinkedIn exposes two products from one picker entry (member profile +
+  // Company Page) and Snapchat exposes two strictly separate ones (Public
+  // Profile + Ads). Spotify/Slack are not social networks and never inherit
+  // the follower/post metric model.
+  const isLinkedIn = platform.id === "linkedin";
+  const isSnapchat = platform.id === "snapchat";
+  const isPinterest = platform.id === "pinterest";
+  const isSlack = platform.id === "slack";
+  const socialProduct: SocialProduct | null = isSnapchat
+    ? "snapchat_public_profile"
+    : isSocialProduct(platform.id) && platform.id !== "tiktok_business"
+      ? platform.id
+      : null;
 
-  const handleConnect = async () => {
-    if (!socialProduct) {
+  const handleConnect = async (
+    product: SocialProduct | null = socialProduct,
+    options: { includeAds?: boolean; includeActivity?: boolean } = {},
+  ) => {
+    if (!product) {
       onClose();
       return;
     }
     setConnecting(true);
     setConnectError(null);
     try {
-      const url = await startSocialAuthorization(socialProduct);
+      const url = await startSocialAuthorization(product, options);
       window.location.assign(url);
     } catch (error) {
       setConnecting(false);
@@ -329,7 +350,21 @@ function ConnectModal({
           ? "Sign in with TikTok for read-only access to your profile and videos. Impressions and reach are not part of the Display API — those need TikTok for Business."
           : socialProduct === "x"
             ? "Sign in with X for read-only access to your profile and posts, plus the metrics you are entitled to see."
-            : null;
+            : socialProduct === "youtube"
+              ? "Sign in with Google for read-only access to the YouTube channels you own or manage, plus their Analytics. One Google login can connect multiple channels."
+              : socialProduct === "linkedin"
+                ? "Sign in with LinkedIn to connect your member profile analytics. Company Page analytics use a separate permission set and can be connected with the Page button below."
+                : socialProduct === "pinterest"
+                  ? "Sign in with Pinterest to connect your account and read-only analytics. Business accounts are recommended; paid ads reporting (ads:read) is optional and can be added below."
+                  : socialProduct === "threads"
+                    ? "Sign in with Threads for read-only access to your profile, posts and insights. Publishing and reply permissions are not requested."
+                    : socialProduct === "snapchat_public_profile"
+                      ? "Sign in with Snapchat to connect your Public Profile analytics: views, viewers, subscribers, stories and spotlight. This is organic data only. Advertiser performance needs a separate Ads authorization below."
+                      : socialProduct === "spotify"
+                        ? "Sign in with Spotify for read-only access to your profile, playlists, saved library and listening inventory. Artist analytics (streams, monthly listeners, demographics, revenue) are not available through Spotify's general Web API."
+                        : socialProduct === "slack"
+                          ? "Sign in with Slack to connect a workspace. We request workspace metadata and public channel metadata only. Public-channel activity counts are optional; private channels, DMs and message bodies are never requested or stored."
+                          : null;
 
   return (
     <div
@@ -372,6 +407,45 @@ function ConnectModal({
           />
         )}
 
+        {isPinterest && (
+          <label className="mt-4 flex items-start gap-2 rounded-lg border border-line bg-sunken px-3 py-2 text-left text-xs text-muted">
+            <input
+              type="checkbox"
+              checked={includePinterestAds}
+              onChange={(e) => setIncludePinterestAds(e.target.checked)}
+              disabled={connecting}
+              className="mt-0.5 h-4 w-4 accent-current text-brand"
+            />
+            <span>
+              <span className="font-medium text-ink">Include paid ads reporting</span>
+              <span className="block mt-0.5">
+                Adds Pinterest&apos;s <code className="font-mono">ads:read</code> scope and discovers ad
+                accounts. Leave off for organic analytics only.
+              </span>
+            </span>
+          </label>
+        )}
+
+        {isSlack && (
+          <label className="mt-4 flex items-start gap-2 rounded-lg border border-line bg-sunken px-3 py-2 text-left text-xs text-muted">
+            <input
+              type="checkbox"
+              checked={includeSlackActivity}
+              onChange={(e) => setIncludeSlackActivity(e.target.checked)}
+              disabled={connecting}
+              className="mt-0.5 h-4 w-4 accent-current text-brand"
+            />
+            <span>
+              <span className="font-medium text-ink">Include public-channel activity counts</span>
+              <span className="block mt-0.5">
+                Adds Slack&apos;s <code className="font-mono">channels:history</code> scope. Only public
+                channels you are a member of are sampled, and only message counts are kept — never message
+                text, private channels or DMs.
+              </span>
+            </span>
+          </label>
+        )}
+
         {connectError && (
           <p role="alert" className="mt-4 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
             {connectError}
@@ -387,14 +461,44 @@ function ConnectModal({
               : "Social connection coming soon"}
         </p>
 
-        <div className="mt-6 flex flex-col gap-2 sm:flex-row">
+        {isLinkedIn && (
           <button
             type="button"
-            onClick={handleConnect}
+            onClick={() => void handleConnect("linkedin_page")}
+            disabled={connecting}
+            className="mt-6 w-full px-4 py-2.5 rounded-lg border border-brand text-brand hover:bg-brand/5 text-sm font-medium transition-colors disabled:opacity-60"
+          >
+            {connecting ? "Redirecting…" : "Connect a Company Page"}
+          </button>
+        )}
+
+        {isSnapchat && (
+          <button
+            type="button"
+            onClick={() => void handleConnect("snapchat_ads")}
+            disabled={connecting}
+            className="mt-6 w-full px-4 py-2.5 rounded-lg border border-brand text-brand hover:bg-brand/5 text-sm font-medium transition-colors disabled:opacity-60"
+          >
+            {connecting ? "Redirecting…" : "Connect Ads account (paid performance)"}
+          </button>
+        )}
+
+        <div className={`flex flex-col gap-2 sm:flex-row ${isLinkedIn || isSnapchat ? "mt-2" : "mt-6"}`}>
+          <button
+            type="button"
+            onClick={() =>
+              void handleConnect(
+                socialProduct,
+                {
+                  ...(isPinterest ? { includeAds: includePinterestAds } : {}),
+                  ...(isSlack ? { includeActivity: includeSlackActivity } : {}),
+                },
+              )
+            }
             disabled={connecting}
             className="flex-1 px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-medium transition-colors disabled:opacity-60"
           >
-            {connecting ? "Redirecting…" : "Connect"}
+            {connecting ? "Redirecting…" : isLinkedIn ? "Connect profile" : isSnapchat ? "Connect Public Profile" : "Connect"}
           </button>
           <button
             type="button"

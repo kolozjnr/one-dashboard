@@ -1,10 +1,28 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/public.decorator';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireWorkspacePermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
-import { AuthorizeDto, InsightsQueryDto } from './integrations.dto';
+import {
+  AuthorizeDto,
+  ConnectSelectionDto,
+  InsightsQueryDto,
+  RenameConnectedAccountDto,
+} from './integrations.dto';
 import { IntegrationsService } from './integrations.service';
 
 /**
@@ -35,7 +53,88 @@ export class IntegrationsController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Body() input: AuthorizeDto,
   ) {
-    return this.integrations.authorize(req.user!, workspaceId, input.product);
+    return this.integrations.authorize(req.user!, workspaceId, input.product, {
+      includeRevenue: input.includeRevenue,
+      includeAds: input.includeAds,
+      includeActivity: input.includeActivity,
+    });
+  }
+
+  /** Pending discovery created by the OAuth callback. Tokens stay encrypted server-side. */
+  @Get('selections/:selectionId')
+  @RequireWorkspacePermission('integrations.view')
+  selection(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('selectionId', ParseUUIDPipe) selectionId: string,
+  ) {
+    return this.integrations.getSelection(req.user!, workspaceId, selectionId);
+  }
+
+  @Post('selections/:selectionId/connect')
+  @RequireWorkspacePermission('integrations.connect')
+  @HttpCode(HttpStatus.OK)
+  connectSelection(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('selectionId', ParseUUIDPipe) selectionId: string,
+    @Body() input: ConnectSelectionDto,
+  ) {
+    return this.integrations.connectSelection(req.user!, workspaceId, selectionId, input.providerAccountIds);
+  }
+
+  @Post('selections/:selectionId/cancel')
+  @RequireWorkspacePermission('integrations.connect')
+  @HttpCode(HttpStatus.OK)
+  cancelSelection(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('selectionId', ParseUUIDPipe) selectionId: string,
+  ) {
+    return this.integrations.cancelSelection(req.user!, workspaceId, selectionId);
+  }
+
+  @Get(':accountId')
+  @RequireWorkspacePermission('integrations.view')
+  detail(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+  ) {
+    return this.integrations.detail(req.user!, workspaceId, accountId);
+  }
+
+  @Patch(':accountId')
+  @RequireWorkspacePermission('integrations.manage')
+  rename(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Body() input: RenameConnectedAccountDto,
+  ) {
+    return this.integrations.rename(req.user!, workspaceId, accountId, input.displayName);
+  }
+
+  @Post(':accountId/refresh')
+  @RequireWorkspacePermission('integrations.connect')
+  @HttpCode(HttpStatus.OK)
+  refreshConnection(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+  ) {
+    return this.integrations.refreshConnection(req.user!, workspaceId, accountId);
+  }
+
+  @Post(':accountId/reconnect')
+  @RequireWorkspacePermission('integrations.connect')
+  @HttpCode(HttpStatus.OK)
+  reconnect(
+    @Req() req: AuthenticatedRequest,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+  ) {
+    return this.integrations.reconnect(req.user!, workspaceId, accountId);
   }
 
   @Get(':accountId/insights')
@@ -121,6 +220,118 @@ export class TikTokCallbackController extends OAuthCallbackController {
 @ApiTags('integrations')
 @Controller('integrations/x')
 export class XCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/** Google OAuth 2.0 redirect target for YouTube. */
+@ApiTags('integrations')
+@Controller('integrations/youtube')
+export class YouTubeCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/**
+ * LinkedIn redirect target for BOTH products (member profile and Page). The
+ * signed state carries `p`, so the callback runs the matching adapter.
+ */
+@ApiTags('integrations')
+@Controller('integrations/linkedin')
+export class LinkedInCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/** Pinterest OAuth 2.0 redirect target (organic account + optional ad accounts). */
+@ApiTags('integrations')
+@Controller('integrations/pinterest')
+export class PinterestCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/** Official Threads API redirect target. */
+@ApiTags('integrations')
+@Controller('integrations/threads')
+export class ThreadsCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/**
+ * Snapchat redirect target for BOTH products (Public Profile and Ads). The
+ * signed state carries `p`, so the callback runs the matching adapter with the
+ * matching client credentials and scope.
+ */
+@ApiTags('integrations')
+@Controller('integrations/snapchat')
+export class SnapchatCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/** Spotify Web API redirect target (Authorization Code flow). */
+@ApiTags('integrations')
+@Controller('integrations/spotify')
+export class SpotifyCallbackController extends OAuthCallbackController {
+  constructor(integrations: IntegrationsService) {
+    super(integrations);
+  }
+
+  @Public()
+  @Get('callback')
+  callback(@Query() query: Record<string, string | string[] | undefined>) {
+    return this.handle(query);
+  }
+}
+
+/** Slack OAuth v2 redirect target (user-scope grant). */
+@ApiTags('integrations')
+@Controller('integrations/slack')
+export class SlackCallbackController extends OAuthCallbackController {
   constructor(integrations: IntegrationsService) {
     super(integrations);
   }

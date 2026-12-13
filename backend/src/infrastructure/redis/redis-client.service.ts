@@ -19,6 +19,16 @@ export class RedisClientService implements OnModuleDestroy {
     await this.client.ping();
   }
 
+  async consumeRateLimit(key: string, limit: number, windowSeconds: number): Promise<boolean> {
+    const count = await this.client.eval(
+      "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; return n",
+      1,
+      key,
+      String(windowSeconds),
+    ) as number;
+    return count <= limit;
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client.status === 'wait') {
       this.client.disconnect();

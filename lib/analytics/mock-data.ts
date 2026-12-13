@@ -106,6 +106,38 @@ export const CONNECTED_ACCOUNTS: ConnectedAccount[] = [
     lastSyncAt: isoMinutesAgo(190),
     weight: 0.7,
   },
+  {
+    id: "pin-deepcypher",
+    platformId: "pinterest",
+    accountName: "@deepcypher",
+    status: "connected",
+    lastSyncAt: isoMinutesAgo(31),
+    weight: 0.8,
+  },
+  {
+    id: "th-deepcypher",
+    platformId: "threads",
+    accountName: "@deepcypher",
+    status: "connected",
+    lastSyncAt: isoMinutesAgo(17),
+    weight: 0.7,
+  },
+  {
+    id: "snap-public-deepcypher",
+    platformId: "snapchat_public_profile",
+    accountName: "@deepcypher",
+    status: "connected",
+    lastSyncAt: isoMinutesAgo(22),
+    weight: 0.6,
+  },
+  {
+    id: "snap-ads-deepcypher",
+    platformId: "snapchat_ads",
+    accountName: "Deepcypher Ads",
+    status: "connected",
+    lastSyncAt: isoMinutesAgo(9),
+    weight: 0.4,
+  },
 ];
 
 /** Accounts selected on first paint (the broken Facebook page is opt-in). */
@@ -212,6 +244,62 @@ const BASE: Record<PlatformId, Record<string, number>> = {
     bounceRate: 38.4,
     avgSessionDuration: 142,
   },
+  pinterest: {
+    followers: 15_800,
+    impressions: 64_000,
+    engagement: 2_100,
+    engagementRate: 3.3,
+    saves: 1_240,
+    pinClicks: 1_860,
+    outboundClicks: 620,
+    videoViews: 18_500,
+    monthlyViews: 210_000,
+    totalPins: 1_480,
+    topPinImpressions: 28_000,
+    topPinSaves: 760,
+    topPinClicks: 980,
+    topPinOutboundClicks: 310,
+  },
+  threads: {
+    followers: 12_400,
+    views: 58_000,
+    engagement: 3_200,
+    engagementRate: 5.5,
+    audienceGrowth: 72,
+    postsPublished: 1.4,
+    likes: 2_100,
+    replies: 480,
+    reposts: 260,
+    quotes: 120,
+    shares: 240,
+    postViews: 42_000,
+    postEngagement: 2_900,
+  },
+  snapchat_public_profile: {
+    followers: 8_600,
+    impressions: 34_000,
+    reach: 21_000,
+    engagement: 1_400,
+    engagementRate: 4.1,
+    audienceGrowth: 34,
+    replies: 220,
+    shares: 180,
+    storyViews: 26_000,
+    storyReach: 15_800,
+    storySubscribes: 140,
+    spotlightViews: 12_400,
+    spotlightReach: 7_800,
+    savedStoryViews: 5_200,
+  },
+  snapchat_ads: {
+    impressions: 186_000,
+    reach: 92_000,
+    engagementRate: 1.8,
+    clicks: 3_400,
+    conversions: 128,
+    videoViews: 74_000,
+    adSpend: 1_850,
+  },
 };
 
 /* ------------------------------------------------------------------ aggregation */
@@ -222,7 +310,17 @@ function aggregationOf(metricId: string): Aggregation {
   const def = METRICS[metricId];
   if (!def) return "sum";
   if (def.format === "percent" || def.format === "duration") return "avg";
-  if (metricId === "followers") return "last";
+  // Stocks and sampled snapshots describe a point in time, not a daily count.
+  if (
+    metricId === "followers" ||
+    metricId === "monthlyViews" ||
+    metricId === "totalPins" ||
+    metricId === "boards" ||
+    metricId === "postViews" ||
+    metricId === "postEngagement"
+  ) {
+    return "last";
+  }
   return "sum";
 }
 
@@ -538,6 +636,46 @@ const CONTENT_TITLES: Record<PlatformId, string[]> = {
     "Reflection: 12 months of product-led growth",
   ],
   website: [],
+  pinterest: [
+    "Infographic: 7 metrics worth tracking",
+    "Step-by-step: build your first report",
+    "Behind the scenes of our brand shoot",
+    "Save this checklist for launch week",
+    "Before / after: a cleaner dashboard",
+    "Recipe for calmer Monday reporting",
+    "Idea pin: analytics myths, debunked",
+    "Video: connecting your first source",
+  ],
+  threads: [
+    "We shipped a new analytics view today 🧵",
+    "Unpopular opinion: fewer metrics, better decisions",
+    "What changed after we cut reporting time in half",
+    "A short thread on metric definitions",
+    "Milestone: 10k reports generated",
+    "Ask us anything about social analytics",
+    "The one chart we check every morning",
+    "Notes from rebuilding our sync pipeline",
+  ],
+  snapchat_public_profile: [
+    "Behind the scenes: launch day story",
+    "Weekly recap in 15 seconds",
+    "New drop — tap to see more",
+    "Quick tip: reading your story stats",
+    "Spotlight: our design process",
+    "Saved story: analytics 101",
+    "Takeover: a day with the team",
+    "Community Q&A highlights",
+  ],
+  snapchat_ads: [
+    "Launch week — Snap Ad",
+    "Always-on collection ad",
+    "Story ad: new collection drop",
+    "Retargeting: cart recovery",
+    "Video ad: product walkthrough",
+    "App install campaign",
+    "Lead-gen demo request",
+    "Seasonal promo — saved stories",
+  ],
 };
 
 const CONTENT_BASES: Record<string, number> = {
@@ -561,6 +699,25 @@ const CONTENT_BASES: Record<string, number> = {
   videoViews: 21_000,
   impressions: 14_000,
   clicks: 260,
+  pinClicks: 180,
+  outboundClicks: 70,
+  monthlyViews: 22_000,
+  totalPins: 1_480,
+  topPinImpressions: 2_800,
+  topPinSaves: 90,
+  topPinClicks: 120,
+  topPinOutboundClicks: 40,
+  quotes: 18,
+  postViews: 4_200,
+  postEngagement: 320,
+  storyViews: 5_200,
+  storyReach: 3_100,
+  storySubscribes: 12,
+  spotlightViews: 2_400,
+  spotlightReach: 1_500,
+  savedStoryViews: 640,
+  adSpend: 42,
+  conversions: 6,
 };
 
 const PLATFORM_SCALE: Record<PlatformId, number> = {
@@ -570,6 +727,10 @@ const PLATFORM_SCALE: Record<PlatformId, number> = {
   x: 0.6,
   youtube: 1.2,
   linkedin: 0.5,
+  pinterest: 0.8,
+  threads: 0.7,
+  snapchat_public_profile: 0.6,
+  snapchat_ads: 0.4,
   website: 1,
 };
 
@@ -638,6 +799,10 @@ const ENGAGEMENT_MIX: Partial<Record<PlatformId, Record<string, number>>> = {
   x: { Likes: 0.44, Reposts: 0.24, Replies: 0.2, Bookmarks: 0.12 },
   youtube: { Likes: 0.5, Comments: 0.22, Shares: 0.12, "Watch time": 0.16 },
   linkedin: { Reactions: 0.5, Comments: 0.18, Clicks: 0.32 },
+  pinterest: { Saves: 0.46, "Pin clicks": 0.34, "Outbound clicks": 0.2 },
+  threads: { Likes: 0.52, Replies: 0.2, Reposts: 0.16, Quotes: 0.12 },
+  snapchat_public_profile: { Replies: 0.32, Shares: 0.26, "Story views": 0.42 },
+  snapchat_ads: { Swipes: 0.58, "Video views": 0.3, Conversions: 0.12 },
 };
 
 export interface EngagementSlice {

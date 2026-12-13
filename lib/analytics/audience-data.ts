@@ -63,6 +63,12 @@ export const AUDIENCE_CAPABILITIES: Record<PlatformId, AudienceCapabilities> = {
   youtube: { demographics: true, age: true, gender: true, countries: true, cities: true, activeTimes: true, onlineHours: true },
   // LinkedIn company pages expose geography but no age/gender or timing data.
   linkedin: { demographics: true, age: false, gender: false, countries: true, cities: true, activeTimes: false, onlineHours: false },
+  // Pinterest/PUBLIC Snapchat analytics do not expose audience identity data
+  // through the supported endpoints, and ad-account stats are paid reach only.
+  pinterest: { demographics: false, age: false, gender: false, countries: false, cities: false, activeTimes: false, onlineHours: false },
+  threads: { demographics: false, age: false, gender: false, countries: false, cities: false, activeTimes: false, onlineHours: false },
+  snapchat_public_profile: { demographics: false, age: false, gender: false, countries: false, cities: false, activeTimes: false, onlineHours: false },
+  snapchat_ads: { demographics: false, age: false, gender: false, countries: false, cities: false, activeTimes: false, onlineHours: false },
   // Websites identify geography and timing only — no demographic identity data.
   website: { demographics: true, age: false, gender: false, countries: true, cities: true, activeTimes: true, onlineHours: true },
 };
@@ -130,6 +136,10 @@ const AUDIENCE_BASE: Record<PlatformId, number> = {
   x: 15_400,
   youtube: 121_800,
   linkedin: 22_600,
+  pinterest: 18_900,
+  threads: 14_200,
+  snapchat_public_profile: 9_600,
+  snapchat_ads: 42_000,
   website: 61_400,
 };
 

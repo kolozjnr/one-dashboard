@@ -7,6 +7,10 @@ export type PlatformId =
   | "x"
   | "youtube"
   | "linkedin"
+  | "pinterest"
+  | "threads"
+  | "snapchat_public_profile"
+  | "snapchat_ads"
   | "website";
 
 /** How a metric value is rendered. */

@@ -7,8 +7,47 @@ The schema models a person (`User`) separately from a customer account (`Workspa
 - **Identity and membership:** `User`, `UserProfile`, `Workspace`, `WorkspaceMembership`, `Invitation`, `Role`, `Permission`, `RolePermission`, `MembershipRole`, `InvitationRole`.
 - **Billing:** `SubscriptionPlan`, `PlanFeature`, `Subscription`, `SubscriptionEvent`, `Payment`, `PaymentGateway`, `PaymentEvent`, `PaymentRefund`, `Coupon`, `CouponRedemption`, `UsageCounter`.
 - **Payment gateways:** `PaymentGateway` holds one row per provider (`paystack`, `flutterwave`, `stripe`) with `status` (`ACTIVE`/`INACTIVE`), non-secret `config` JSON (environment, currency, optional `currencies` allow-list), encrypted `credentialsCiphertext`, activation and last-test metadata. It is `ACTIVE` only when every adapter-required credential and configuration key is present; read paths expose key *names* only. `Payment` carries the transaction itself — globally unique `reference`, optional `idempotencyKey` (safe retries), `checkoutUrl`, `customerEmail`, `channel`, `failureReason`, `verifiedAt` + `verificationSource` (where the outcome was established: `verify_endpoint`, `webhook`, `admin_verification`, `workspace`, `manual_evidence`), `refundedAmount`, and provider-echoed `metadata` (including `providerTransactionId` used for refunds and event matching). `PaymentEvent` logs every inbound webhook delivery before it is applied, unique on `provider:eventId` (`idempotencyKey`) and `(provider, providerEventId)`; `PaymentRefund` records each refund attempt with its provider status and requester.
-- **Providers and analytics:** `IntegrationProvider`, `Website`, `ConnectedAccount`, `AccountMetricCapability`, `AnalyticsMetric`, `AnalyticsSnapshot`, `SocialPost`, `SyncJob`.
+- **Providers and analytics:** `IntegrationProvider`, `Website`, `ConnectedAccount`, `IntegrationSelection`, `AccountMetricCapability`, `AnalyticsMetric`, `AnalyticsSnapshot`, `ProviderResponse`, `SocialPost`, `SyncJob`.
 - **Platform operations:** `Notification`, `SupportTicket`, `SupportMessage`, `AuditLog`, `AdminRole`, `AdminPermission`, `AdminMembership`, `BrandSettings`, `SystemSetting`, `Announcement`, `FeatureFlag`.
+
+## Connected accounts and integration selections
+
+`ConnectedAccount` is the normalized row for one provider account: workspace/provider and provider account IDs, `displayName` (user-editable; `displayNameCustomized` marks a custom label while `providerDisplayName` preserves the provider's own name across reconnects), optional `username`, `accountType`, `profileUrl`, granted `scopes`, `status`, `credentialsCiphertext` + `credentialsExpiresAt`, `lastSyncedAt`, `syncEnabled`, `lastSyncStatus` + `lastSyncError`, `connectedAt`, `disconnectedAt`, and soft-delete `deletedAt`. A workspace may hold several accounts from the same provider (for example multiple Instagram Business accounts or Facebook Pages); the row is unique on `(workspaceId, providerId, providerAccountId)`, so selecting an already-connected account reuses it rather than duplicating it. The plan's `maxConnectedAccounts` limit is enforced server-side for the whole selection batch; existing active rows being reconnected consume no extra seat.
+
+`IntegrationSelection` holds discovered-but-unconfirmed OAuth accounts for at most 15 minutes. Its `payloadCiphertext` (AES-256-GCM, same vault as credentials) carries the token material and account previews, and is wiped — together with `status = CONSUMED`/`CANCELED`/`EXPIRED` — when the selection is connected, canceled or expires. Disconnect revokes the provider grant where supported, cancels queued/running `SyncJob`s, disables future sync, destroys credentials, and soft-deletes the account, leaving `AnalyticsSnapshot`/`SocialPost` history available under the plan's retention window.
+
+## Analytics normalization
+
+`AnalyticsMetric` is the persisted form of the registry definition
+(`src/modules/analytics/metric-registry.ts`): unique `key` (canonical id),
+display metadata, `category`, `dataType`, `unit`, `aggregation`, `platforms`,
+`supportedAccountTypes`, `availability` (`AVAILABLE`/`CONDITIONAL`/`DERIVED`/
+`UNAVAILABLE`), `visualizationType`, `comparisonSupport`, `isCommon` and
+`formula`. The code registry remains the source of truth; a sync upserts the row
+so dashboards can query metadata without a deploy.
+
+`AnalyticsSnapshot` is one observation per workspace/account/metric/period
+(unique on those four columns). It stores `value` as `Decimal(24, 6)`, optional
+dimension breakdowns, `aggregationLevel` (`account`, `content`, `platform`,
+`workspace`) and a `source` JSON object with the provider, product, provider
+account id, provider field, adapter and retrieval timestamp. A retried sync
+updates the existing period instead of duplicating it. A metric that the provider
+did not report is **not** written as a zero snapshot.
+
+`AccountMetricCapability` records what one account can report. `availability`
+is `AVAILABLE`, `CONDITIONAL`, `DERIVED` or `UNAVAILABLE`; `reason` is a safe
+human-readable explanation for a gap (never a token or payload), and
+`lastObservedAt` marks a demonstrated metric. Capabilities are unique per
+workspace/provider/metric/account.
+
+`ProviderResponse` optionally stores sanitized provider payloads for debugging
+and reprocessing. It keeps the workspace, optional account, provider/product,
+method, sanitized endpoint (secret query values redacted), HTTP status, duration,
+error kind, sanitized JSON payload, payload size, truncation flag and
+`collectedAt`. Capture is selective (`ANALYTICS_RAW_CAPTURE=errors` by default)
+and never stores credentials, cookies or authorization headers. See
+`docs/analytics-metrics.md` for registry semantics, engagement-rate formulas,
+aggregation rules and missing-data behaviour.
 
 ## Tenant rules
 
