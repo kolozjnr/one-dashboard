@@ -7,8 +7,10 @@ The schema models a person (`User`) separately from a customer account (`Workspa
 - **Identity and membership:** `User`, `UserProfile`, `Workspace`, `WorkspaceMembership`, `Invitation`, `Role`, `Permission`, `RolePermission`, `MembershipRole`, `InvitationRole`.
 - **Billing:** `SubscriptionPlan`, `PlanFeature`, `Subscription`, `SubscriptionEvent`, `Payment`, `PaymentGateway`, `PaymentEvent`, `PaymentRefund`, `Coupon`, `CouponRedemption`, `UsageCounter`.
 - **Payment gateways:** `PaymentGateway` holds one row per provider (`paystack`, `flutterwave`, `stripe`) with `status` (`ACTIVE`/`INACTIVE`), non-secret `config` JSON (environment, currency, optional `currencies` allow-list), encrypted `credentialsCiphertext`, activation and last-test metadata. It is `ACTIVE` only when every adapter-required credential and configuration key is present; read paths expose key *names* only. `Payment` carries the transaction itself — globally unique `reference`, optional `idempotencyKey` (safe retries), `checkoutUrl`, `customerEmail`, `channel`, `failureReason`, `verifiedAt` + `verificationSource` (where the outcome was established: `verify_endpoint`, `webhook`, `admin_verification`, `workspace`, `manual_evidence`), `refundedAmount`, and provider-echoed `metadata` (including `providerTransactionId` used for refunds and event matching). `PaymentEvent` logs every inbound webhook delivery before it is applied, unique on `provider:eventId` (`idempotencyKey`) and `(provider, providerEventId)`; `PaymentRefund` records each refund attempt with its provider status and requester.
-- **Providers and analytics:** `IntegrationProvider`, `Website`, `ConnectedAccount`, `IntegrationSelection`, `AccountMetricCapability`, `AnalyticsMetric`, `AnalyticsSnapshot`, `ProviderResponse`, `SocialPost`, `SyncJob`.
-- **Platform operations:** `Notification`, `SupportTicket`, `SupportMessage`, `AuditLog`, `AdminRole`, `AdminPermission`, `AdminMembership`, `BrandSettings`, `SystemSetting`, `Announcement`, `FeatureFlag`.
+- **Providers and analytics:** `IntegrationProvider`, `Website`, `ConnectedAccount`, `IntegrationSelection`, `AccountMetricCapability`, `AnalyticsMetric`, `AnalyticsSnapshot`, `ProviderResponse`, `SocialPost`, `SyncJob`, `Report`.
+- **Platform operations:** `Notification`, `SupportTicket`, `SupportMessage`, `SupportAttachment`, `AuditLog`, `AdminRole`, `AdminPermission`, `AdminMembership`, `BrandSettings`, `SystemSetting`, `Announcement`, `FeatureFlag`.
+
+Support threads use `SupportTicket` and `SupportMessage`; staff-only messages carry `isInternal` and are filtered from subscriber reads. `SupportAttachment` stores validated file bytes and metadata under the ticket's workspace key, with a SHA-256 digest. Ticket ownership is tied to the creating workspace membership; administrator assignment references a platform user.
 
 ## Connected accounts and integration selections
 
@@ -48,6 +50,12 @@ error kind, sanitized JSON payload, payload size, truncation flag and
 and never stores credentials, cookies or authorization headers. See
 `docs/analytics-metrics.md` for registry semantics, engagement-rate formulas,
 aggregation rules and missing-data behaviour.
+
+## Reports and generated files
+
+`Report` is the durable record of one generated export: workspace, requesting user, type (`overall`, `social`, `website`, `audience`, `content`), format (`PDF`, `CSV`, `XLSX`), status (`QUEUED`, `PROCESSING`, `COMPLETED`, `FAILED`, `EXPIRED`), date range, selected account/platform/metric/website ids, the resolved `scope` and `document` JSON preview, storage key/file name/content type/size/SHA-256 checksum, queued/started/completed timestamps, generation duration, download count and last download, expiry, soft-delete and a safe error code/message. The document JSON lets the UI preview a report without re-querying analytics.
+
+The file itself is written by `ReportGenerationService` under `REPORT_STORAGE_DIR` (default `backend/storage/reports`) — never under the Next.js public directory — with mode `0600`. The row stores only the relative key (`<workspaceId>/<reportId>.<ext>`); every read resolves that key through a traversal-safe path check and streams through the permission-guarded download route. Deleting a report soft-deletes the row, clears the preview document and unlinks the file; retention defaults to 30 days (`REPORT_RETENTION_DAYS`).
 
 ## Tenant rules
 

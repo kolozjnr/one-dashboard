@@ -19,6 +19,9 @@ import { AdminModule } from './modules/admin/admin.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { WebsitesModule } from './modules/websites/websites.module';
+import { ReportsModule } from './modules/reports/reports.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { SupportModule } from './modules/support/support.module';
 
 function productionOAuthRedirectUri() {
   return Joi.string()
@@ -90,14 +93,39 @@ function productionOAuthRedirectUri() {
               }),
           }),
         TRACKING_API_URL: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        // Reports are written outside the public web root. The default is
+        // backend/storage/reports; mount a persistent volume in production.
+        REPORT_STORAGE_DIR: Joi.string().allow('').optional(),
+        REPORT_RETENTION_DAYS: Joi.number().integer().min(1).max(365).default(30),
         JWT_SECRET: Joi.string().min(32).required(),
         AUTH_ACCESS_TTL_SECONDS: Joi.number().integer().min(60).default(300),
         AUTH_REFRESH_TTL_DAYS: Joi.number().integer().min(1).max(90).default(30),
-        SMTP_URL: Joi.string().uri({ scheme: ['smtp', 'smtps'] }).when('NODE_ENV', {
-          is: 'production',
-          then: Joi.required(),
-          otherwise: Joi.optional(),
-        }),
+        // Email delivery is chosen at runtime from these credentials; the admin
+        // Email Notifications page stores the active provider in SystemSetting.
+        EMAIL_PROVIDER: Joi.string()
+          .valid('smtp', 'resend', 'postmark', 'amazon-ses')
+          .allow('')
+          .optional()
+          .default('smtp'),
+        SUPPORT_EMAIL: Joi.string().email().allow('').optional(),
+        EMAIL_REPLY_TO: Joi.string().email().allow('').optional(),
+        RESEND_API_KEY: Joi.string().allow('').optional(),
+        POSTMARK_SERVER_TOKEN: Joi.string().allow('').optional(),
+        AWS_REGION: Joi.string().allow('').optional(),
+        AWS_ACCESS_KEY_ID: Joi.string().allow('').optional(),
+        AWS_SECRET_ACCESS_KEY: Joi.string().allow('').optional(),
+        AWS_SESSION_TOKEN: Joi.string().allow('').optional(),
+        SMTP_URL: Joi.string()
+          .uri({ scheme: ['smtp', 'smtps'] })
+          .when('EMAIL_PROVIDER', {
+            is: 'smtp',
+            then: Joi.when('NODE_ENV', {
+              is: 'production',
+              then: Joi.required(),
+              otherwise: Joi.optional(),
+            }),
+            otherwise: Joi.optional(),
+          }),
         EMAIL_FROM: Joi.string().min(3).max(254).when('NODE_ENV', {
           is: 'production',
           then: Joi.required(),
@@ -190,6 +218,8 @@ function productionOAuthRedirectUri() {
     CommonModule,
     PermissionsModule,
     AuditModule,
+    NotificationsModule,
+    SupportModule,
     AuthModule,
     BillingModule,
     PaymentsModule,
@@ -198,6 +228,7 @@ function productionOAuthRedirectUri() {
     AnalyticsModule,
     IntegrationsModule,
     WebsitesModule,
+    ReportsModule,
     HealthModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

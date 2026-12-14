@@ -1,10 +1,10 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireAdminPermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { AdminService } from './admin.service';
-import { CreateProviderDto, ListTicketsDto, ReplyTicketDto, SaveSettingsDto, UpdateProviderDto, UpdateTicketDto } from './admin.dto';
+import { CreateProviderDto, SaveSettingsDto, UpdateProviderDto } from './admin.dto';
 
 // Platform operations: integration providers, system settings and support tickets.
 @ApiTags('admin')
@@ -28,15 +28,4 @@ export class AdminPlatformController {
   @Post('settings') @RequireAdminPermission('admin.settings.manage')
   saveSettings(@Req() req: AuthenticatedRequest, @Body() input: SaveSettingsDto) { return this.admin.saveSettings(req.user, input); }
 
-  @Get('support') @RequireAdminPermission('admin.support.view')
-  listTickets(@Query() query: ListTicketsDto) { return this.admin.listTickets(query); }
-
-  @Get('support/:ticketId') @RequireAdminPermission('admin.support.view')
-  getTicket(@Param('ticketId', ParseUUIDPipe) ticketId: string) { return this.admin.getTicket(ticketId); }
-
-  @Patch('support/:ticketId') @RequireAdminPermission('admin.support.manage')
-  updateTicket(@Req() req: AuthenticatedRequest, @Param('ticketId', ParseUUIDPipe) ticketId: string, @Body() input: UpdateTicketDto) { return this.admin.updateTicket(req.user, ticketId, input); }
-
-  @Post('support/:ticketId/messages') @RequireAdminPermission('admin.support.manage')
-  replyToTicket(@Req() req: AuthenticatedRequest, @Param('ticketId', ParseUUIDPipe) ticketId: string, @Body() input: ReplyTicketDto) { return this.admin.replyToTicket(req.user, ticketId, input); }
 }

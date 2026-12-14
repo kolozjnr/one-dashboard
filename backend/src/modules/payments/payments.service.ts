@@ -10,8 +10,8 @@ import { SubscriptionsService, type SubscriptionWithPlan } from '../billing/subs
 import { GatewayError, type GatewayTransaction } from './gateway.types';
 import { normalizeCurrency, sameMoney } from './gateway.util';
 import { PaymentGatewaysService } from './payment-gateways.service';
-import { PaymentNotificationsService } from './payment-notifications.service';
 import { PaymentProcessingService, PaymentVerificationError, type ApplyResult, type ProviderEvidence } from './payment-processing.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import type { ActivateSubscriptionDto, InitializePaymentDto, PaymentDetailsQueryDto, PaymentHistoryQueryDto, RefundPaymentDto } from './payments.dto';
 import { isUniqueViolation } from './prisma-errors';
 
@@ -45,8 +45,8 @@ export class PaymentsService {
     private readonly audit: AuditService,
     private readonly gateways: PaymentGatewaysService,
     private readonly processing: PaymentProcessingService,
-    private readonly notifications: PaymentNotificationsService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ---- Checkout ------------------------------------------------------------------
@@ -393,6 +393,20 @@ export class PaymentsService {
           evidence: payment ? { kind: 'payment_reference', reference: payment.reference, verificationSource: evidencePayment.verificationSource } : { kind: 'manual_evidence', method: input.evidence!.method, reference: input.evidence!.reference ?? null },
         },
       });
+      if (activated.changed) {
+        await this.notifications.emit({
+          event: 'subscription.activated',
+          workspaceId: subscription.workspaceId,
+          variables: {
+            plan_name: activated.subscription.plan.name,
+            expiry_date: activated.subscription.currentPeriodEnd?.toISOString().slice(0, 10) ?? '',
+          },
+          actionUrl: '/billing',
+          dedupeKey: `subscription.activated:${activated.subscription.id}:${activated.subscription.currentPeriodEnd?.toISOString() ?? 'start'}`,
+          payload: { subscriptionId: activated.subscription.id, paymentId: evidencePayment.id },
+          tx,
+        });
+      }
       await this.audit.record(
         {
           workspaceId: subscription.workspaceId,
@@ -416,9 +430,6 @@ export class PaymentsService {
       return { subscription: activated.subscription, payment: evidencePayment, changed: activated.changed };
     });
 
-    if (result.changed && result.subscription) {
-      await this.notifications.confirmSubscriptionActivated({ workspaceId: subscription.workspaceId, subscription: result.subscription, reference: result.payment.reference });
-    }
     return {
       subscription: serializeSubscription(result.subscription),
       payment: serializePayment(result.payment),
@@ -502,9 +513,6 @@ export class PaymentsService {
     }
     try {
       const result = await this.processing.apply(payment, this.evidenceFromTransaction('verify_endpoint', transaction), { actorId });
-      if (result.transition === 'ACTIVATED' && result.subscription) {
-        await this.notifications.confirmSubscriptionActivated({ workspaceId: payment.workspaceId, subscription: result.subscription, reference: payment.reference });
-      }
       return { state: 'SETTLED', payment: result.payment, alreadyVerified: false, transition: result.transition };
     } catch (error) {
       if (error instanceof PaymentVerificationError) {

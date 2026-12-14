@@ -45,6 +45,7 @@ import { SnapchatPublicProfileInsightsService } from './snapchat-public-profile-
 import { SnapchatAdsInsightsService } from './snapchat-ads-insights.service';
 import { SpotifyInsightsService } from './spotify-insights.service';
 import { SlackInsightsService } from './slack-insights.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const REFRESH_HEAD_START_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_RANGE_DAYS = 30;
@@ -204,6 +205,7 @@ export class IntegrationsService {
     private readonly spotifyInsights: SpotifyInsightsService,
     private readonly slackInsights: SlackInsightsService,
     private readonly providerResponses: ProviderResponseService,
+    private readonly notifications: NotificationsService,
     instagram: MetaInstagramAdapter,
     facebook: MetaFacebookAdapter,
     tiktok: TikTokAdapter,
@@ -442,6 +444,7 @@ export class IntegrationsService {
           actorId: payload.u,
           metadata: { product: payload.p, providerAccountId: existing.providerAccountId, scopes },
         });
+        await this.notifications.emitSafe({ event: 'integration.connected', workspaceId: payload.w, variables: { provider_name: SOCIAL_PROVIDER_LABELS[payload.p], account_name: existing.displayName }, actionUrl: '/connection', dedupeKey: `integration.reconnected:${existing.id}:${Date.now()}` });
         const summaries = await this.summariesForWorkspace(payload.w, payload.p);
         return {
           status: 'connected',
@@ -495,6 +498,7 @@ export class IntegrationsService {
           ...connected,
         },
       });
+      await this.notifications.emitSafe({ event: 'integration.connected', workspaceId: payload.w, variables: { provider_name: SOCIAL_PROVIDER_LABELS[payload.p], account_name: discovered.map((account) => account.displayName).join(', ') }, actionUrl: '/connection', dedupeKey: `integration.connected:${payload.w}:${provider.id}:${discovered.map((account) => account.providerAccountId).sort().join(',')}` });
 
       const summaries = await this.summariesForWorkspace(payload.w, payload.p);
       return {
@@ -806,6 +810,7 @@ export class IntegrationsService {
         ...counts,
       },
     });
+    await this.notifications.emitSafe({ event: 'integration.connected', workspaceId, variables: { provider_name: SOCIAL_PROVIDER_LABELS[payload.product], account_name: selected.map((account) => account.displayName).join(', ') }, actionUrl: '/connection', dedupeKey: `integration.connected:${selection.id}` });
     return {
       id: selection.id,
       status: 'CONSUMED',
@@ -890,6 +895,7 @@ export class IntegrationsService {
         preservedSnapshots: preserved,
       },
     });
+    await this.notifications.emitSafe({ event: 'integration.connection_revoked', workspaceId, variables: { provider_name: SOCIAL_PROVIDER_LABELS[product], account_name: account.displayName }, actionUrl: '/connection', dedupeKey: `integration.disconnected:${account.id}:${now.toISOString()}` });
     return {
       id: account.id,
       status: 'DISCONNECTED',
@@ -1233,6 +1239,7 @@ export class IntegrationsService {
         indicatesRevocation(error);
       if (revocation) await this.markNeedsReauth(account.id);
       const message = error instanceof Error ? error.message.slice(0, 300) : 'Synchronization failed';
+      await this.notifications.emitSafe({ event: revocation ? 'integration.token_expired' : 'integration.sync_failed', workspaceId, variables: { provider_name: SOCIAL_PROVIDER_LABELS[account.provider.key as SocialProduct], account_name: account.displayName, reason: message }, actionUrl: '/connection', dedupeKey: `integration.sync_failed:${account.id}:${new Date().toISOString().slice(0, 13)}` });
       await this.prisma.connectedAccount
         .updateMany({
           where: { id: account.id, status: { not: 'DISCONNECTED' } },

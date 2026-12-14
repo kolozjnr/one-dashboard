@@ -5,7 +5,6 @@ import { AuditService } from '../audit/audit.service';
 import type { GatewayWebhookEvent } from './gateway.types';
 import { bodyDigest } from './gateway.util';
 import { PaymentGatewaysService } from './payment-gateways.service';
-import { PaymentNotificationsService } from './payment-notifications.service';
 import { PaymentProcessingService, PaymentVerificationError, type ProviderEvidence } from './payment-processing.service';
 import { isUniqueViolation } from './prisma-errors';
 
@@ -38,7 +37,6 @@ export class PaymentWebhooksService {
     private readonly audit: AuditService,
     private readonly gateways: PaymentGatewaysService,
     private readonly processing: PaymentProcessingService,
-    private readonly notifications: PaymentNotificationsService,
   ) {}
 
   async handle(provider: string, rawBody: Buffer, headers: Record<string, string | string[] | undefined>): Promise<WebhookOutcome> {
@@ -152,13 +150,6 @@ export class PaymentWebhooksService {
         ? `Applied ${delivery.outcome} (${result.transition})`
         : `Already settled as ${result.payment.status}; delivery not reapplied`;
       await this.finalize(event.id, status, summary);
-      if (result.transition === 'ACTIVATED' && result.subscription) {
-        await this.notifications.confirmSubscriptionActivated({
-          workspaceId: payment.workspaceId,
-          subscription: result.subscription,
-          reference: payment.reference,
-        });
-      }
       return { status, message: summary };
     } catch (error) {
       if (error instanceof PaymentVerificationError) {

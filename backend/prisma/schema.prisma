@@ -126,6 +126,22 @@ enum SyncJobStatus {
   CANCELED
 }
 
+/// Lifecycle of a generated report. A large report is QUEUED for the reports
+/// worker; a small one may move straight to COMPLETED in the same request.
+enum ReportStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  EXPIRED
+}
+
+enum ReportFormat {
+  PDF
+  CSV
+  XLSX
+}
+
 /// How a metric can be obtained for a specific account.
 /// - AVAILABLE: the provider returns it for this account type.
 /// - CONDITIONAL: returned only when a scope/option applies (e.g. revenue).
@@ -144,6 +160,28 @@ enum SupportTicketStatus {
   WAITING_ON_CUSTOMER
   RESOLVED
   CLOSED
+}
+
+// Notification delivery channels. IN_APP rows live in Notification; EMAIL rows are
+// rendered into the transactional outbox and sent by a background worker.
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+}
+
+// Transactional outbox lifecycle. A row is written in the same transaction as the
+// business change and is only claimed by one worker at a time.
+enum NotificationOutboxStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+}
+
+enum NotificationDeliveryStatus {
+  SENT
+  FAILED
+  SKIPPED
 }
 
 enum SupportPriority {
@@ -177,10 +215,15 @@ model User {
   memberships          WorkspaceMembership[]
   sessions             UserSession[]
   authTokens           AuthToken[]
+  notifications        Notification[]
+  notificationPreferences NotificationPreference[]
   sentInvitations      Invitation[]          @relation("InvitationSender")
   acceptedInvitations  Invitation[]          @relation("InvitationAccepter")
   auditLogs            AuditLog[]            @relation("AuditActor")
+  requestedReports     Report[]              @relation("ReportRequester")
   adminMembership      AdminMembership?
+  assignedSupportTickets SupportTicket[] @relation("TicketAssignee")
+  uploadedSupportAttachments SupportAttachment[]
 
   @@index([status, deletedAt])
   @@index([createdAt])
@@ -257,6 +300,7 @@ model Workspace {
   auditLogs                 AuditLog[]
   featureFlags              FeatureFlag[]
   websites                  Website[]
+  reports                   Report[]
   usageCounters             UsageCounter[]
   brandSettings             BrandSettings?
 
@@ -275,7 +319,6 @@ model WorkspaceMembership {
   workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   roles           MembershipRole[]
-  notifications   Notification[]
   supportTickets  SupportTicket[]  @relation("TicketCreator")
   supportMessages SupportMessage[]
 
@@ -884,19 +927,168 @@ model SyncJob {
   @@index([accountId, status])
 }
 
-model Notification {
-  id          String              @id @default(uuid()) @db.Uuid
-  workspaceId String              @db.Uuid
-  userId      String              @db.Uuid
-  type        String              @db.VarChar(80)
-  title       String              @db.VarChar(180)
-  message     String
-  readAt      DateTime?           @db.Timestamptz(3)
-  createdAt   DateTime            @default(now()) @db.Timestamptz(3)
-  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  membership  WorkspaceMembership @relation(fields: [workspaceId, userId], references: [workspaceId, userId], onDelete: Cascade)
+/// A generated analytics export. The bytes live outside the public web root in
+/// the report storage directory; `storageKey` is a workspace-scoped relative path
+/// and is never used as a URL. Only an authenticated member with reports.export
+/// can stream the file through the download endpoint.
+model Report {
+  id             String       @id @default(uuid()) @db.Uuid
+  workspaceId    String       @db.Uuid
+  requestedById  String?      @db.Uuid
+  name           String       @db.VarChar(200)
+  /// One of overall | social | website | audience | content.
+  type           String       @db.VarChar(40)
+  format         ReportFormat
+  status         ReportStatus @default(QUEUED)
+  dateFrom       DateTime     @db.Timestamptz(3)
+  dateTo         DateTime     @db.Timestamptz(3)
+  accountIds     String[]     @default([])
+  platforms      String[]     @default([])
+  metricIds      String[]     @default([])
+  websiteIds     String[]     @default([])
+  /// Resolved filter labels used in the document header.
+  scope          Json?
+  /// Preview data for "view previous report" without re-querying analytics.
+  document       Json?
+  storageKey     String?      @unique @db.VarChar(500)
+  fileName       String?      @db.VarChar(300)
+  contentType    String?      @db.VarChar(120)
+  sizeBytes      Int?
+  checksum       String?      @db.VarChar(64)
+  errorCode      String?      @db.VarChar(80)
+  safeError      String?
+  queuedAt       DateTime     @default(now()) @db.Timestamptz(3)
+  startedAt      DateTime?    @db.Timestamptz(3)
+  completedAt    DateTime?    @db.Timestamptz(3)
+  generationMs   Int?
+  expiresAt      DateTime     @db.Timestamptz(3)
+  downloadedAt   DateTime?    @db.Timestamptz(3)
+  downloadCount  Int          @default(0)
+  deletedAt      DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  requestedBy    User?        @relation("ReportRequester", fields: [requestedById], references: [id], onDelete: SetNull)
 
+  @@index([workspaceId, status, createdAt])
+  @@index([workspaceId, expiresAt])
+  @@index([requestedById, createdAt])
+}
+
+// Durable in-app notification. Account-level events (authentication) have no
+// workspace; workspace events keep the workspace for filtering and context. The row
+// is written in the same transaction as the event it describes where possible.
+model Notification {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String?      @db.Uuid
+  userId      String       @db.Uuid
+  type        String       @db.VarChar(80)
+  title       String       @db.VarChar(180)
+  message     String
+  /// Idempotency key supplied by the producer (e.g. one expiring notice per billing
+  /// period). Unique when present, so a replayed event never creates a second row.
+  dedupeKey   String?      @unique @db.VarChar(220)
+  readAt      DateTime?    @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  workspace   Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
   @@index([workspaceId, userId, readAt, createdAt])
+}
+
+/// Admin-editable override of one event's email template. Absence means the built-in
+/// default in `notification-templates.ts` is used; resetting deletes the override.
+model NotificationTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventKey    String   @unique @db.VarChar(120)
+  subject     String   @db.VarChar(300)
+  body        String
+  enabled     Boolean  @default(true)
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([updatedAt])
+}
+
+/// Per-event channel switches controlled from the admin Email Notifications page.
+/// Missing rows mean both channels are enabled (the built-in default).
+model NotificationTypeSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventKey    String   @unique @db.VarChar(120)
+  emailEnabled Boolean @default(true)
+  inAppEnabled Boolean @default(true)
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([updatedAt])
+}
+
+/// User-level opt-out per event and channel. Security-critical events ignore these
+/// rows by design (password reset and email verification must always be delivered).
+model NotificationPreference {
+  id        String              @id @default(uuid()) @db.Uuid
+  userId    String              @db.Uuid
+  eventKey  String              @db.VarChar(120)
+  channel   NotificationChannel
+  enabled   Boolean             @default(true)
+  createdAt DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime            @updatedAt @db.Timestamptz(3)
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventKey, channel])
+  @@index([userId, eventKey])
+}
+
+/// Transactional outbox for email delivery. Written inside the business transaction
+/// so no email is ever sent before its source transaction commits, then drained by
+/// the notifications worker with bounded retries.
+model NotificationOutbox {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  eventKey            String                    @db.VarChar(120)
+  channel             NotificationChannel       @default(EMAIL)
+  status              NotificationOutboxStatus  @default(PENDING)
+  userId              String?                   @db.Uuid
+  workspaceId         String?                   @db.Uuid
+  notificationId      String?                   @db.Uuid
+  dedupeKey           String?                   @unique @db.VarChar(240)
+  recipient           String                    @db.VarChar(320)
+  subject             String                    @db.VarChar(300)
+  body                String
+  payload             Json?
+  attempts            Int                       @default(0)
+  maxAttempts         Int                       @default(5)
+  availableAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  processingStartedAt DateTime?                 @db.Timestamptz(3)
+  sentAt              DateTime?                 @db.Timestamptz(3)
+  lastError           String?                   @db.VarChar(500)
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@index([status, availableAt])
+  @@index([eventKey, createdAt])
+  @@index([userId, createdAt])
+}
+
+/// One row per delivery attempt (email worker or in-app write). Safe metadata only:
+/// never the message body or any provider credential.
+model NotificationDeliveryLog {
+  id         String                     @id @default(uuid()) @db.Uuid
+  outboxId   String?                    @db.Uuid
+  eventKey   String                     @db.VarChar(120)
+  channel    NotificationChannel
+  provider   String                     @db.VarChar(40)
+  recipient  String                     @db.VarChar(320)
+  status     NotificationDeliveryStatus
+  reason     String?                    @db.VarChar(300)
+  durationMs Int?
+  attemptedAt DateTime                  @default(now()) @db.Timestamptz(3)
+
+  @@index([eventKey, attemptedAt])
+  @@index([status, attemptedAt])
+  @@index([outboxId])
 }
 
 model SupportTicket {
@@ -906,12 +1098,16 @@ model SupportTicket {
   subject     String              @db.VarChar(200)
   status      SupportTicketStatus @default(OPEN)
   priority    SupportPriority     @default(NORMAL)
+  category    String              @default("general") @db.VarChar(80)
+  assignedAdminId String?         @db.Uuid
   createdAt   DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime            @updatedAt @db.Timestamptz(3)
   closedAt    DateTime?           @db.Timestamptz(3)
   workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   createdBy   WorkspaceMembership @relation("TicketCreator", fields: [workspaceId, createdById], references: [workspaceId, userId], onDelete: Restrict)
+  assignedAdmin User?             @relation("TicketAssignee", fields: [assignedAdminId], references: [id], onDelete: SetNull)
   messages    SupportMessage[]
+  attachments SupportAttachment[]
 
   @@unique([workspaceId, id])
   @@index([workspaceId, status, updatedAt])
@@ -924,11 +1120,33 @@ model SupportMessage {
   ticketId    String               @db.Uuid
   senderId    String?              @db.Uuid
   isStaff     Boolean              @default(false)
+  isInternal  Boolean              @default(false)
   body        String
   createdAt   DateTime             @default(now()) @db.Timestamptz(3)
   workspace   Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   ticket      SupportTicket        @relation(fields: [workspaceId, ticketId], references: [workspaceId, id], onDelete: Cascade)
   sender      WorkspaceMembership? @relation(fields: [workspaceId, senderId], references: [workspaceId, userId], onDelete: Restrict)
+  attachments SupportAttachment[]
+
+  @@index([workspaceId, ticketId, createdAt])
+  @@unique([workspaceId, id])
+}
+
+model SupportAttachment {
+  id          String        @id @default(uuid()) @db.Uuid
+  workspaceId String        @db.Uuid
+  ticketId    String        @db.Uuid
+  messageId   String?       @db.Uuid
+  uploadedById String       @db.Uuid
+  fileName    String        @db.VarChar(255)
+  contentType String        @db.VarChar(100)
+  size        Int
+  data        Bytes
+  sha256      String        @db.Char(64)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  ticket      SupportTicket @relation(fields: [workspaceId, ticketId], references: [workspaceId, id], onDelete: Cascade)
+  message     SupportMessage? @relation(fields: [workspaceId, messageId], references: [workspaceId, id], onDelete: Cascade)
+  uploader    User          @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
 
   @@index([workspaceId, ticketId, createdAt])
 }

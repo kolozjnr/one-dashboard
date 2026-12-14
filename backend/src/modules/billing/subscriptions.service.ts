@@ -4,6 +4,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { TenantAccessService } from '../permissions/tenant-access.service';
 import { EntitlementsService } from './entitlements.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { addDays, addInterval, effectiveStatus, newPaymentReference, serializePayment, serializeSubscription } from './billing.util';
 import type { AdminCreateSubscriptionDto, CancelSubscriptionDto, ChangeCycleDto, ChangePlanDto, CreateSubscriptionDto, ListPaymentsDto, ListSubscriptionsDto } from './billing.dto';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
@@ -36,6 +37,7 @@ export class SubscriptionsService {
     private readonly access: TenantAccessService,
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ---- Workspace scope -------------------------------------------------------------
@@ -458,6 +460,15 @@ export class SubscriptionsService {
     const updated = await tx.subscription.update({ where: { id: sub.id }, data: changes, include: { plan: { include: { features: true } } } });
     await tx.subscriptionEvent.create({ data: { workspaceId: sub.workspaceId, subscriptionId: sub.id, type: event.type, source, description: event.description, metadata: event.metadata } });
     await this.audit.record({ workspaceId: sub.workspaceId, actorId: auditEntry.actorId, action: auditEntry.action, targetType: 'subscription', targetId: sub.id, metadata: { ...(auditEntry.metadata as Prisma.JsonObject | undefined ?? {}), source } }, tx);
+    const changedPlan = typeof changes.plan === 'object' && changes.plan !== null;
+    const changedStatus = typeof changes.status === 'string' && changes.status === 'CANCELED';
+    const metadata = event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata) ? event.metadata as Prisma.JsonObject : {};
+    if (event.type === 'PLAN_CHANGED' && changedPlan && metadata.direction === 'upgrade') {
+      const oldPlan = sub.plan;
+      await this.notifications.emit({ event: 'subscription.upgraded', workspaceId: sub.workspaceId, variables: { previous_plan_name: oldPlan.name, plan_name: updated.plan.name }, actionUrl: '/billing', dedupeKey: `subscription.upgraded:${sub.id}:${updated.planId}:${updated.updatedAt.toISOString()}`, tx });
+    } else if (event.type === 'CANCELED' && changedStatus) {
+      await this.notifications.emit({ event: 'subscription.cancelled', workspaceId: sub.workspaceId, variables: { plan_name: updated.plan.name, expiry_date: updated.currentPeriodEnd?.toISOString().slice(0, 10) ?? '' }, actionUrl: '/billing', dedupeKey: `subscription.cancelled:${sub.id}:${updated.updatedAt.toISOString()}`, tx });
+    }
     return updated;
   }
 

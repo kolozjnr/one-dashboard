@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Generated report files; the bytes are private and served only by the API.
+storage/
 .env
 .env.*
 !.env.example

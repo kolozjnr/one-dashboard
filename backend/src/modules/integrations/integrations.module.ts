@@ -3,6 +3,7 @@ import { AnalyticsModule } from '../analytics/analytics.module';
 import { AuditModule } from '../audit/audit.module';
 import { BillingModule } from '../billing/billing.module';
 import { PermissionsModule } from '../permissions/permissions.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import {
   IntegrationsController,
   LinkedInCallbackController,
@@ -56,7 +57,7 @@ import { SlackInsightsService } from './slack-insights.service';
  * follower/post model.
  */
 @Module({
-  imports: [PermissionsModule, AuditModule, BillingModule, AnalyticsModule],
+  imports: [PermissionsModule, AuditModule, BillingModule, AnalyticsModule, NotificationsModule],
   controllers: [
     IntegrationsController,
     MetaCallbackController,

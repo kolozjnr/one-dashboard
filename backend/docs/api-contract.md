@@ -60,9 +60,9 @@ Webhooks: `POST /api/v1/payments/webhooks/:provider` is public (`@Public()`, `@S
 
 Admin payment routes (platform `admin.*` permissions) are under `/api/v1/admin`: `GET/PUT/DELETE /admin/payment-gateways*` and `POST /admin/payment-gateways/:provider/test` (`admin.payments.view`/`manage`), `POST /admin/payments/:paymentId/verify` (`admin.payments.manage`), `POST /admin/payments/:paymentId/refund` (`admin.payments.refund`), and `POST /admin/subscriptions/:subscriptionId/activate` (`admin.subscriptions.activate`). Manual activation requires **exactly one** of `paymentReference` or `evidence` (amount, currency, method, optional reference/notes), a `reason` of at least 10 characters, and `confirm: true`; a reference must resolve to that subscription's payment and must be `SUCCEEDED` (a pending gateway payment is verified first, failed/canceled/refunded payments are refused), and evidence must match the plan's charge amount and currency. The administrator identity, reason, evidence and payment id are written to `AuditLog` and to the `SubscriptionEvent` in the same transaction — there is no path that silently overrides a failed or unverified payment.
 
-On a verified successful payment for a pending subscription, one transaction marks the payment `SUCCEEDED`, activates the subscription (start/expiry dates), snapshots workspace entitlements into the subscription event, writes the audit entry, and afterwards queues the confirmation notification on the `notifications` BullMQ queue (in-app `Notification` row plus best-effort email). Full refunds of a gateway payment suspend the subscription; partial refunds only reduce the refunded total.
+On a verified successful payment, one transaction marks the payment `SUCCEEDED`, applies the subscription transition, snapshots workspace entitlements, writes the audit entry, and records the notification and email outbox rows. Email is sent later by the notifications relay. Full refunds suspend the subscription; partial refunds only adjust the refunded total and also queue a refund notice.
 
-The confirmation queue is intentionally best-effort: the in-app `Notification` row is written first and is the durable record, so a broker problem never fails a payment (the enqueue is caught and logged as a warning). BullMQ requires **Redis ≥ 5.0** for the `notifications` queue and its worker; on older brokers the API still runs and in-app confirmations still appear, but the queued email leg stays undelivered until the broker is upgraded.
+The notification outbox is transactional and independent of email provider availability. A BullMQ worker polls committed rows every five seconds, claims deliveries once, logs each attempt, retries transient errors with backoff, and exposes failed rows for admin retry. Template, provider, channel, delivery log, outbox and retry endpoints live under `/admin/notifications`; the authenticated user's inbox and preferences live under `/notifications`. SMTP is implemented; Resend, Postmark and Amazon SES are credential placeholders until provider credentials are supplied and their adapters are implemented.
 
 ## Integrations (OAuth)
 
@@ -100,5 +100,23 @@ The read surface under `/api/v1/workspaces/:workspaceId/analytics` aggregates th
 | `GET /workspaces/:workspaceId/analytics/provider-responses` | `integrations.manage` | Recent sanitized raw provider responses (`?accountId&limit` 1–100) for debugging. Tokens, cookies and authorization headers are never stored. |
 
 Ranges default to the last 30 days and are capped at 366 days; an explicit metric list is capped at 40 ids and account selection at 100. `ANALYTICS_RAW_CAPTURE` controls selective payload capture (`errors` default, `sampled`, `all`, `off`).
+
+## Reports and exports
+
+Report routes live under `/api/v1/workspaces/:workspaceId/reports`. Generated files are never written beneath the public web root and are never served by a static path: they live under `REPORT_STORAGE_DIR` (default `backend/storage/reports`), the database stores only a relative storage key, and the guarded download route is the only way to stream the bytes.
+
+| Route | Permission | Purpose |
+| --- | --- | --- |
+| `GET /workspaces/:workspaceId/reports` | `reports.view` | Report history with status, requester, workspace, date range, generation time, size, download count and expiry, plus the actor's report permissions and monthly usage. |
+| `POST /workspaces/:workspaceId/reports` | `reports.create` | Body `{ name?, type, format, since, until, accountIds?, platforms?, metrics?, websiteIds? }`; consumes one monthly report credit in the same transaction as the row and returns the report summary. Small reports generate inline; ranges over 31 days, more than 8 metrics or more than 10 accounts are queued on the `reports` BullMQ queue, with an inline fallback when Redis is unavailable. |
+| `GET /workspaces/:workspaceId/reports/:reportId` | `reports.view` | Full metadata plus the persisted document preview (`summary`, `metrics`, `series`, `table`, `notes`) without re-querying analytics. |
+| `GET /workspaces/:workspaceId/reports/:reportId/download` | `reports.export` | Streams the generated PDF/CSV/XLSX with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`; an expired report returns `410` and a missing file `404`. |
+| `DELETE /workspaces/:workspaceId/reports/:reportId` | `reports.delete` | Soft-deletes the report, clears its stored preview document and removes the file. |
+
+Statuses are `QUEUED`, `PROCESSING`, `COMPLETED`, `FAILED` and `EXPIRED`; formats are `PDF`, `CSV` and `XLSX`. Expiry is enforced lazily on list, detail and download access: the row moves to `EXPIRED` and its file is unlinked. Retention defaults to 30 days (`REPORT_RETENTION_DAYS`, capped at 365).
+
+## Support tickets
+
+Subscriber routes are scoped to `/api/v1/workspaces/:workspaceId/support/tickets` and require `workspace.view`; list, detail, reply, attachment, download, and reopen operations are restricted to tickets created by the authenticated member in that workspace. Subscribers may reopen only `RESOLVED` or `CLOSED` tickets. Admin routes under `/api/v1/admin/support` require `admin.support.view` to read and `admin.support.manage` to update, assign, close/reopen, reply, or add internal notes. Search accepts `q`, with optional status and priority filters. Internal notes are stored separately from public messages and excluded from every subscriber response and attachment lookup. Uploads allow PDF, PNG, JPEG, WebP, and plain text, up to 10 MiB; MIME type and file signatures are checked before storing bytes.
 
 `GET /api/v1/health` returns the app version and only `ok`/`unavailable` dependency states. `/docs` serves the generated OpenAPI document and UI.

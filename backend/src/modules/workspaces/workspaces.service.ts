@@ -3,11 +3,13 @@ import type { Prisma } from '@prisma/client';
 import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { TenantAccessService } from '../permissions/tenant-access.service';
-import { EmailDeliveryService } from '../auth/email-delivery.service';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import type { CreateInvitationDto, CreateRoleDto, UpdateWorkspaceDto } from './workspace.dto';
 import { AuditService } from '../audit/audit.service';
 import { EntitlementsService } from '../billing/entitlements.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { appUrl } from '../notifications/notification.utils';
+import { ConfigService } from '@nestjs/config';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -16,9 +18,10 @@ export class WorkspacesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: TenantAccessService,
-    private readonly mail: EmailDeliveryService,
     private readonly auditService: AuditService,
     private readonly entitlements: EntitlementsService,
+    private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
   ) {}
 
   async list(userId: string) {
@@ -102,20 +105,34 @@ export class WorkspacesService {
     if (await this.prisma.invitation.findFirst({ where: { workspaceId, email, status: 'PENDING', expiresAt: { gt: new Date() } } })) throw new ConflictException('A pending invitation already exists');
     await this.entitlements.assertCanInviteMember(workspaceId);
     const token = randomBytes(32).toString('base64url');
-    const invitation = await this.prisma.invitation.create({ data: { workspaceId, email, displayName: input.displayName?.trim(), message: input.message?.trim(), tokenHash: hash(token), invitedById: actor!.userId, expiresAt: new Date(Date.now() + 7 * 86400_000) }, select: { id: true, email: true, expiresAt: true } });
-    await this.prisma.invitationRole.create({ data: { workspaceId, invitationId: invitation.id, roleId: role.id } });
-    await this.audit(workspaceId, actor!.userId, 'invitation.created', 'invitation', invitation.id);
-    await this.mail.sendInvitation(email, (await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { name: true } })).name, token);
+    const expiresAt = new Date(Date.now() + 7 * 86400_000);
+    const [workspace, inviter] = await Promise.all([
+      this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { name: true } }),
+      this.prisma.user.findUnique({ where: { id: actor!.userId }, include: { profile: true } }),
+    ]);
+    const invitationUrl = appUrl(this.config, '/invitations/accept', { token });
+    const invitation = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.invitation.create({ data: { workspaceId, email, displayName: input.displayName?.trim(), message: input.message?.trim(), tokenHash: hash(token), invitedById: actor!.userId, expiresAt }, select: { id: true, email: true, expiresAt: true } });
+      await tx.invitationRole.create({ data: { workspaceId, invitationId: created.id, roleId: role.id } });
+      await this.auditService.record({ workspaceId, actorId: actor!.userId, action: 'invitation.created', targetType: 'invitation', targetId: created.id }, tx);
+      await this.notifications.emit({ event: 'team.invitation', workspaceId, recipients: [{ email, name: input.displayName ?? email.split('@')[0] }], actionUrl: invitationUrl, variables: { inviter_name: inviter?.profile?.displayName ?? inviter?.email ?? '', workspace_name: workspace.name, role_name: role.name, expiry_date: created.expiresAt.toISOString().slice(0, 10) }, dedupeKey: `team.invitation:${created.id}`, tx });
+      return created;
+    });
     return invitation;
   }
 
   async resend(actor: AuthenticatedRequest['user'], workspaceId: string, invitationId: string) {
     await this.access.requireWorkspacePermission(actor!, workspaceId, 'team.invite');
-    const old = await this.prisma.invitation.findFirst({ where: { id: invitationId, workspaceId, status: 'PENDING' }, include: { workspace: true } });
+    const old = await this.prisma.invitation.findFirst({ where: { id: invitationId, workspaceId, status: 'PENDING' }, include: { workspace: true, roles: { include: { role: true } } } });
     if (!old) throw new NotFoundException('Invitation not found');
     const token = randomBytes(32).toString('base64url');
-    const updated = await this.prisma.invitation.update({ where: { id: old.id }, data: { tokenHash: hash(token), expiresAt: new Date(Date.now() + 7 * 86400_000) }, select: { id: true, email: true, expiresAt: true } });
-    await this.mail.sendInvitation(old.email, old.workspace.name, token);
+    const expiresAt = new Date(Date.now() + 7 * 86400_000);
+    const invitationUrl = appUrl(this.config, '/invitations/accept', { token });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.invitation.update({ where: { id: old.id }, data: { tokenHash: hash(token), expiresAt }, select: { id: true, email: true, expiresAt: true } });
+      await this.notifications.emit({ event: 'team.invitation', workspaceId, recipients: [{ email: old.email, name: old.displayName ?? old.email.split('@')[0] }], actionUrl: invitationUrl, variables: { inviter_name: actor!.email, workspace_name: old.workspace.name, role_name: old.roles[0]?.role.name ?? 'Member', expiry_date: row.expiresAt.toISOString().slice(0, 10) }, dedupeKey: `team.invitation:${old.id}:${row.expiresAt.toISOString()}`, tx });
+      return row;
+    });
     return updated;
   }
 
@@ -140,6 +157,8 @@ export class WorkspacesService {
       for (const role of invitation.roles) await tx.membershipRole.create({ data: { workspaceId: invitation.workspaceId, membershipId: membership.id, roleId: role.roleId } });
       await tx.invitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt: new Date(), acceptedById: actor!.userId, tokenHash: `accepted-${randomBytes(40).toString('hex')}` } });
       await this.auditService.record({ workspaceId: invitation.workspaceId, actorId: actor!.userId, action: 'invitation.accepted', targetType: 'invitation', targetId: invitation.id }, tx);
+      const owner = await tx.workspace.findUniqueOrThrow({ where: { id: invitation.workspaceId }, select: { ownerId: true } });
+      await this.notifications.emit({ event: 'team.invitation_accepted', workspaceId: invitation.workspaceId, recipients: [{ userId: owner.ownerId }], variables: { member_name: actor!.email }, actionUrl: '/team', dedupeKey: `team.invitation_accepted:${invitation.id}`, tx });
     });
     return { accepted: true, workspaceId: invitation.workspaceId };
   }
@@ -154,11 +173,18 @@ export class WorkspacesService {
       if (!role || role.key === 'owner') throw new ForbiddenException('Invalid role');
       await this.access.assertCanGrantPermissions(actor!, workspaceId, role.permissions.map((rp) => rp.permission.key));
       if (member.userId === member.workspace.ownerId) throw new ForbiddenException('Owner membership cannot be changed');
-      await this.prisma.$transaction([this.prisma.membershipRole.deleteMany({ where: { workspaceId, membershipId } }), this.prisma.membershipRole.create({ data: { workspaceId, membershipId, roleId: role.id } })]);
+      await this.prisma.$transaction(async (tx) => {
+        await tx.membershipRole.deleteMany({ where: { workspaceId, membershipId } });
+        await tx.membershipRole.create({ data: { workspaceId, membershipId, roleId: role.id } });
+        await this.notifications.emit({ event: 'team.role_changed', workspaceId, recipients: [{ userId: member.userId }], variables: { role_name: role.name }, actionUrl: '/team', dedupeKey: `team.role_changed:${member.id}:${role.id}:${Date.now()}`, tx });
+      });
       await this.audit(workspaceId, actor!.userId, 'member.role_changed', 'membership', member.id, { roleId: role.id, roleName: role.name });
       return { updated: true };
     }
-    await this.prisma.workspaceMembership.update({ where: { id: member.id }, data: { status: operation === 'suspend' ? 'SUSPENDED' : operation === 'reactivate' ? 'ACTIVE' : 'REMOVED' } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.workspaceMembership.update({ where: { id: member.id }, data: { status: operation === 'suspend' ? 'SUSPENDED' : operation === 'reactivate' ? 'ACTIVE' : 'REMOVED' } });
+      if (operation === 'remove') await this.notifications.emit({ event: 'team.member_removed', workspaceId, recipients: [{ userId: member.userId }], actionUrl: '/team', dedupeKey: `team.member_removed:${member.id}:${Date.now()}`, tx });
+    });
     await this.audit(workspaceId, actor!.userId, `member.${operation}`, 'membership', member.id);
     return { updated: true };
   }

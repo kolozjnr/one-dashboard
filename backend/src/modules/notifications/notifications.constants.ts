@@ -1,0 +1,7 @@
+export const NOTIFICATION_QUEUE = 'notifications';
+export const NOTIFICATION_RELAY_JOB = 'relay';
+export const NOTIFICATION_MAINTENANCE_JOB = 'maintenance';
+export const NOTIFICATION_RELAY_INTERVAL_MS = 5_000;
+export const NOTIFICATION_MAINTENANCE_INTERVAL_MS = 6 * 3600_000;
+export const NOTIFICATION_OUTBOX_BATCH = 25;
+export const NOTIFICATION_STALE_CLAIM_MS = 10 * 60_000;

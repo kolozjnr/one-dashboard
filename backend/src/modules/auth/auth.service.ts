@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
-  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,13 +10,16 @@ import { AuthTokenPurpose, Prisma, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
-import { EmailDeliveryService } from './email-delivery.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { appUrl, formatDateTime, truncate } from '../notifications/notification.utils';
 import type { ChangePasswordDto, LoginDto, RegisterDto, ResetPasswordDto } from './auth.dto';
 import type { AuthenticatedRequest } from './access-token.guard';
 import { emailVerificationRequired } from './email-verification';
 import { AuditService } from '../audit/audit.service';
 import { TenantAccessService } from '../permissions/tenant-access.service';
 import { SUBSCRIBER_PERMISSIONS, SUBSCRIBER_ROLE_PERMISSIONS } from '../permissions/permissions.constants';
+import { DEFAULT_NOTIFICATION_TEMPLATES } from '../notifications/notification-templates';
+import { renderNotificationTemplate, renderSubject } from '../notifications/notification-templates';
 
 const GENERIC_REQUEST_MESSAGE =
   'If the request is eligible, instructions will be sent to the email address.';
@@ -31,19 +33,16 @@ interface SessionTokens {
 
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
-    private readonly email: EmailDeliveryService,
+    private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     private readonly access: TenantAccessService,
   ) {}
 
   async register(input: RegisterDto): Promise<{ message: string }> {
-    this.email.assertReady();
     const email = input.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
     if (existing) return { message: GENERIC_REQUEST_MESSAGE };
@@ -55,6 +54,7 @@ export class AuthService {
       parallelism: 1,
     });
     const token = this.newOpaqueToken();
+    const verificationUrl = appUrl(this.config, '/verify-email', { token });
     try {
       const defaultRoles = Object.entries(SUBSCRIBER_ROLE_PERMISSIONS);
       const permissionKeys = [...new Set([...SUBSCRIBER_PERMISSIONS, ...defaultRoles.flatMap(([, permissions]) => permissions)])];
@@ -113,14 +113,6 @@ export class AuthService {
         await tx.membershipRole.create({
           data: { workspaceId: workspace.id, membershipId: membership.id, roleId: ownerRoleId },
         });
-        await tx.authToken.create({
-          data: {
-            userId: user.id,
-            purpose: AuthTokenPurpose.EMAIL_VERIFICATION,
-            tokenHash: this.hashToken(token),
-            expiresAt: this.afterHours(24),
-          },
-        });
         await this.audit.record({
           workspaceId: workspace.id,
           actorId: user.id,
@@ -128,17 +120,36 @@ export class AuthService {
           targetType: 'workspace',
           targetId: workspace.id,
         }, tx);
+        const verificationToken = await tx.authToken.create({
+          data: {
+            userId: user.id,
+            purpose: AuthTokenPurpose.EMAIL_VERIFICATION,
+            tokenHash: this.hashToken(token),
+            expiresAt: this.afterHours(24),
+          },
+        });
+        await this.notifications.emit({
+          event: 'auth.welcome',
+          workspaceId: workspace.id,
+          recipients: [{ userId: user.id, email, name: input.name }],
+          actionUrl: '/dashboard',
+          variables: { workspace_name: workspace.name },
+          tx,
+        });
+        await this.notifications.emit({
+          event: 'auth.email_verification',
+          recipients: [{ userId: user.id, email, name: input.name }],
+          actionUrl: verificationUrl,
+          variables: { expiry_hours: 24 },
+          tx,
+          payload: { authTokenId: verificationToken.id },
+        });
       }, { maxWait: 10_000, timeout: 15_000 });
     } catch (error) {
       if (this.isUniqueConflict(error)) return { message: GENERIC_REQUEST_MESSAGE };
       throw error;
     }
 
-    try {
-      await this.email.sendVerification(email, token);
-    } catch {
-      this.logger.warn('Verification delivery could not be completed; user can request another email.');
-    }
     return { message: GENERIC_REQUEST_MESSAGE };
   }
 
@@ -168,14 +179,27 @@ export class AuthService {
     const refreshTtlSeconds = this.refreshTtlSeconds();
     const sessionId = randomUUID();
     const refreshToken = this.refreshToken(sessionId);
-    const session = await this.prisma.userSession.create({
-      data: {
-        id: sessionId,
-        userId: user.id,
-        refreshTokenHash: this.hashToken(refreshToken),
-        expiresAt: new Date(Date.now() + refreshTtlSeconds * 1000),
-        userAgent: request.headers['user-agent']?.slice(0, 512),
-      },
+    const session = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.userSession.create({
+        data: {
+          id: sessionId,
+          userId: user.id,
+          refreshTokenHash: this.hashToken(refreshToken),
+          expiresAt: new Date(Date.now() + refreshTtlSeconds * 1000),
+          userAgent: request.headers['user-agent']?.slice(0, 512),
+        },
+      });
+      await this.notifications.emit({
+        event: 'auth.new_login',
+        recipients: [{ userId: user.id, email: user.email, name: user.profile?.displayName ?? undefined }],
+        actionUrl: '/settings',
+        variables: {
+          login_time: formatDateTime(new Date()),
+          device: truncate(String(request.headers['user-agent'] ?? 'Unknown device'), 180),
+        },
+        tx,
+      });
+      return created;
     });
     const accessTtlSeconds = this.accessTtlSeconds();
     return {
@@ -280,6 +304,13 @@ export class AuthService {
       });
       if (consumed.count !== 1) throw new BadRequestException('This link is invalid or has expired');
       await tx.user.update({ where: { id: authToken.userId }, data: { emailVerifiedAt: new Date() } });
+      const verificationOutbox = await tx.notificationOutbox.findMany({ where: { eventKey: 'auth.email_verification', userId: authToken.userId, status: 'PENDING' }, select: { id: true, payload: true } });
+      const expiredVerificationRows: string[] = [];
+      for (const row of verificationOutbox) {
+        const tokenId = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload.authTokenId : null;
+        if (tokenId === authToken.id) expiredVerificationRows.push(row.id);
+      }
+      if (expiredVerificationRows.length) await tx.notificationOutbox.updateMany({ where: { id: { in: expiredVerificationRows }, status: 'PENDING' }, data: { status: 'FAILED', lastError: 'Verification token consumed before delivery' } });
       await tx.authToken.updateMany({
         where: { userId: authToken.userId, purpose: AuthTokenPurpose.EMAIL_VERIFICATION, consumedAt: null },
         data: { consumedAt: new Date() },
@@ -289,33 +320,39 @@ export class AuthService {
   }
 
   async resendVerification(email: string): Promise<{ message: string }> {
-    this.email.assertReady();
     const user = await this.prisma.user.findFirst({
       where: { email: email.toLowerCase(), emailVerifiedAt: null, status: UserStatus.ACTIVE, deletedAt: null },
+      include: { profile: true },
     });
     if (user) {
-      const token = await this.createActionToken(user.id, AuthTokenPurpose.EMAIL_VERIFICATION, 24);
-      try {
-        await this.email.sendVerification(user.email, token);
-      } catch {
-        this.logger.warn('Verification delivery could not be completed.');
-      }
+      const token = this.newOpaqueToken();
+      const verificationUrl = appUrl(this.config, '/verify-email', { token });
+      await this.prisma.$transaction(async (tx) => {
+        await tx.authToken.updateMany({ where: { userId: user.id, purpose: AuthTokenPurpose.EMAIL_VERIFICATION, consumedAt: null }, data: { consumedAt: new Date() } });
+        const created = await tx.authToken.create({ data: { userId: user.id, purpose: AuthTokenPurpose.EMAIL_VERIFICATION, tokenHash: this.hashToken(token), expiresAt: this.afterHours(24) } });
+        const template = await tx.notificationTemplate.findUnique({ where: { eventKey: 'auth.email_verification' } });
+        const variables = { user_name: user.profile?.displayName ?? user.email.split('@')[0], workspace_name: '', support_email: this.config.get<string>('SUPPORT_EMAIL') ?? 'support@metrispot.com', app_url: this.config.getOrThrow<string>('APP_BASE_URL'), action_url: verificationUrl, expiry_hours: 24 };
+        await tx.notificationOutbox.create({ data: { eventKey: 'auth.email_verification', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].body, variables), payload: { authTokenId: created.id } } });
+      });
     }
     return { message: GENERIC_REQUEST_MESSAGE };
   }
 
   async forgotPassword(email: string): Promise<{ message: string }> {
-    this.email.assertReady();
     const user = await this.prisma.user.findFirst({
       where: { email: email.toLowerCase(), status: UserStatus.ACTIVE, deletedAt: null },
+      include: { profile: true },
     });
     if (user) {
-      const token = await this.createActionToken(user.id, AuthTokenPurpose.PASSWORD_RESET, 1);
-      try {
-        await this.email.sendPasswordReset(user.email, token);
-      } catch {
-        this.logger.warn('Password reset delivery could not be completed.');
-      }
+      const token = this.newOpaqueToken();
+      const resetUrl = appUrl(this.config, '/reset-password', { token });
+      await this.prisma.$transaction(async (tx) => {
+        await tx.authToken.updateMany({ where: { userId: user.id, purpose: AuthTokenPurpose.PASSWORD_RESET, consumedAt: null }, data: { consumedAt: new Date() } });
+        const created = await tx.authToken.create({ data: { userId: user.id, purpose: AuthTokenPurpose.PASSWORD_RESET, tokenHash: this.hashToken(token), expiresAt: this.afterHours(1) } });
+        const template = await tx.notificationTemplate.findUnique({ where: { eventKey: 'auth.password_reset' } });
+        const variables = { user_name: user.profile?.displayName ?? user.email.split('@')[0], workspace_name: '', support_email: this.config.get<string>('SUPPORT_EMAIL') ?? 'support@metrispot.com', app_url: this.config.getOrThrow<string>('APP_BASE_URL'), action_url: resetUrl, expiry_minutes: 60 };
+        await tx.notificationOutbox.create({ data: { eventKey: 'auth.password_reset', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.password_reset'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.password_reset'].body, variables), payload: { authTokenId: created.id } } });
+      });
     }
     return { message: GENERIC_REQUEST_MESSAGE };
   }
@@ -334,11 +371,19 @@ export class AuthService {
         where: { userId: authToken.userId, purpose: AuthTokenPurpose.PASSWORD_RESET, consumedAt: null },
         data: { consumedAt: new Date() },
       });
+      const passwordResetOutbox = await tx.notificationOutbox.findMany({ where: { eventKey: 'auth.password_reset', userId: authToken.userId, status: 'PENDING' }, select: { id: true, payload: true } });
+      const expiredResetRows: string[] = [];
+      for (const row of passwordResetOutbox) {
+        const tokenId = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload.authTokenId : null;
+        if (tokenId === authToken.id) expiredResetRows.push(row.id);
+      }
+      if (expiredResetRows.length) await tx.notificationOutbox.updateMany({ where: { id: { in: expiredResetRows }, status: 'PENDING' }, data: { status: 'FAILED', lastError: 'Password reset token consumed before delivery' } });
       await tx.userSession.updateMany({
         where: { userId: authToken.userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
     });
+    await this.notifications.kickDelivery();
     return { message: 'Password reset. Sign in with your new password.' };
   }
 

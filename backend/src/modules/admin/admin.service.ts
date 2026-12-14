@@ -4,8 +4,9 @@ import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { TenantAccessService } from '../permissions/tenant-access.service';
 import { EntitlementsService } from '../billing/entitlements.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { effectiveStatus, serializeSubscription } from '../billing/billing.util';
-import type { CreateProviderDto, GrantRoleDto, ListSubscribersDto, ListTicketsDto, ListUsersDto, ReplyTicketDto, SaveSettingsDto, UpdateProviderDto, UpdateSubscriberDto, UpdateTicketDto, UpdateUserDto } from './admin.dto';
+import type { CreateProviderDto, GrantRoleDto, ListSubscribersDto, ListUsersDto, SaveSettingsDto, UpdateProviderDto, UpdateSubscriberDto, UpdateUserDto } from './admin.dto';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 
 type Actor = AuthenticatedRequest['user'];
@@ -20,6 +21,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly access: TenantAccessService,
     private readonly audit: AuditService,
+    private readonly notifications: NotificationsService,
     private readonly entitlements: EntitlementsService,
   ) {}
 
@@ -366,74 +368,4 @@ export class AdminService {
     return this.listSettings();
   }
 
-  // ---- Support ---------------------------------------------------------------------
-
-  async listTickets(query: ListTicketsDto) {
-    const where: Prisma.SupportTicketWhereInput = {
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.priority ? { priority: query.priority } : {}),
-      ...(query.workspaceId ? { workspaceId: query.workspaceId } : {}),
-    };
-    const skip = (query.page - 1) * query.limit;
-    const [rows, total] = await Promise.all([
-      this.prisma.supportTicket.findMany({
-        where,
-        include: { workspace: { select: { id: true, name: true } }, createdBy: { include: { user: { select: { email: true } } } }, _count: { select: { messages: true } } },
-        orderBy: { updatedAt: 'desc' },
-        skip,
-        take: query.limit,
-      }),
-      this.prisma.supportTicket.count({ where }),
-    ]);
-    return {
-      items: rows.map((ticket) => ({ id: ticket.id, workspaceId: ticket.workspaceId, workspaceName: ticket.workspace.name, requesterEmail: ticket.createdBy.user.email, subject: ticket.subject, status: ticket.status, priority: ticket.priority, messages: ticket._count.messages, createdAt: ticket.createdAt, updatedAt: ticket.updatedAt })),
-      total,
-      page: query.page,
-      limit: query.limit,
-    };
-  }
-
-  async getTicket(ticketId: string) {
-    const ticket = await this.prisma.supportTicket.findFirst({
-      where: { id: ticketId },
-      include: {
-        workspace: { select: { id: true, name: true } },
-        createdBy: { include: { user: { select: { email: true } } } },
-        messages: { orderBy: { createdAt: 'asc' } },
-      },
-    });
-    if (!ticket) throw new NotFoundException('Ticket not found');
-    return { ...ticket, workspaceName: ticket.workspace.name, requesterEmail: ticket.createdBy.user.email };
-  }
-
-  async updateTicket(actor: Actor, ticketId: string, input: UpdateTicketDto) {
-    await this.access.requireAdminPermission(actor!, 'admin.support.manage');
-    const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId }, select: { id: true, status: true, priority: true } });
-    if (!ticket) throw new NotFoundException('Ticket not found');
-    const data: Prisma.SupportTicketUpdateInput = {};
-    if (input.status !== undefined) {
-      data.status = input.status;
-      data.closedAt = input.status === 'CLOSED' ? new Date() : null;
-    }
-    if (input.priority !== undefined) data.priority = input.priority;
-    if (!Object.keys(data).length) return { updated: false };
-    await this.prisma.$transaction(async (tx) => {
-      await tx.supportTicket.update({ where: { id: ticketId }, data });
-      await this.audit.record({ actorId: actor!.userId, action: 'support.ticket_updated', targetType: 'support_ticket', targetId: ticketId, metadata: { ...input } }, tx);
-    });
-    return { updated: true };
-  }
-
-  async replyToTicket(actor: Actor, ticketId: string, input: ReplyTicketDto) {
-    await this.access.requireAdminPermission(actor!, 'admin.support.manage');
-    const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId }, select: { id: true, workspaceId: true } });
-    if (!ticket) throw new NotFoundException('Ticket not found');
-    const message = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.supportMessage.create({ data: { workspaceId: ticket.workspaceId, ticketId, senderId: null, isStaff: true, body: input.body.trim() } });
-      await tx.supportTicket.update({ where: { id: ticketId }, data: { updatedAt: new Date() } });
-      await this.audit.record({ workspaceId: ticket.workspaceId, actorId: actor!.userId, action: 'support.replied', targetType: 'support_ticket', targetId: ticketId }, tx);
-      return row;
-    });
-    return { id: message.id, isStaff: true, body: message.body, createdAt: message.createdAt };
-  }
 }

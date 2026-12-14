@@ -3,6 +3,8 @@ import type { Payment, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { SubscriptionsService, type SubscriptionWithPlan } from '../billing/subscriptions.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { formatDate, formatMoney } from '../notifications/notification.utils';
 import { sameMoney, normalizeCurrency } from './gateway.util';
 import type { GatewayOutcome } from './gateway.types';
 
@@ -77,6 +79,7 @@ export class PaymentProcessingService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -195,7 +198,76 @@ export class PaymentProcessingService {
       tx,
     );
 
+    // Outbox rows are written in this same transaction; the worker, not this call,
+    // performs the email send once the payment has committed.
+    if (claimed) await this.emitPaymentEvents(tx, settled, subscription, transition);
+
     return { payment: settled, subscription, transition, changed: claimed };
+  }
+
+  /**
+   * Writes the money/notification outbox rows atomically with the settled payment.
+   * A database failure while recording the outbox rolls back the payment transition
+   * too, so the provider/webhook can retry the complete operation safely.
+   */
+  private async emitPaymentEvents(
+    tx: Prisma.TransactionClient,
+    payment: Payment,
+    subscription: SubscriptionWithPlan | null,
+    transition: ApplyResult['transition'],
+  ): Promise<void> {
+    const amount = formatMoney(Number(payment.amount), payment.currency);
+    const planName = subscription?.plan.name ?? null;
+    const base = {
+      workspaceId: payment.workspaceId,
+      tx,
+      actionUrl: '/billing',
+      payload: { paymentId: payment.id } as Prisma.InputJsonValue,
+    };
+    if (payment.status === 'SUCCEEDED') {
+      await this.notifications.emit({
+        ...base,
+        event: 'payment.succeeded',
+        dedupeKey: `payment.succeeded:${payment.id}`,
+        variables: { amount, currency: payment.currency, reference: payment.reference, plan_name: planName },
+      });
+      await this.notifications.emit({
+        ...base,
+        event: 'payment.receipt',
+        dedupeKey: `payment.receipt:${payment.id}`,
+        variables: {
+          amount,
+          currency: payment.currency,
+          reference: payment.reference,
+          paid_at: formatDate(payment.paidAt ?? new Date()),
+          plan_name: planName,
+        },
+      });
+      if (transition === 'ACTIVATED' && subscription) {
+        await this.notifications.emit({
+          workspaceId: payment.workspaceId,
+          tx,
+          event: 'subscription.activated',
+          dedupeKey: `subscription.activated:${subscription.id}:${subscription.currentPeriodEnd?.toISOString() ?? 'start'}`,
+          variables: { plan_name: subscription.plan.name, expiry_date: formatDate(subscription.currentPeriodEnd) },
+          actionUrl: '/billing',
+          payload: { subscriptionId: subscription.id, paymentId: payment.id },
+        });
+      }
+    } else if (transition === 'PAYMENT_FAILED') {
+      await this.notifications.emit({
+        ...base,
+        event: 'payment.failed',
+        dedupeKey: `payment.failed:${payment.id}`,
+        variables: {
+          amount,
+          currency: payment.currency,
+          reference: payment.reference,
+          reason: payment.failureReason ?? 'The payment was declined by the provider.',
+          plan_name: planName,
+        },
+      });
+    }
   }
 
   // Success handling: PENDING subscriptions activate (start/expiry/entitlements/event),
@@ -323,7 +395,7 @@ export class PaymentProcessingService {
             refundedAt: now,
           },
         });
-        if (full) {
+      if (full) {
           const outcome = await this.subscriptions.suspendFromRefund(tx, payment.subscriptionId, {
             source: input.source,
             actorId: input.actorId ?? null,
@@ -354,6 +426,14 @@ export class PaymentProcessingService {
         },
         tx,
       );
+      if (input.status === 'SUCCEEDED') {
+        await this.notifications.emit({
+          event: 'payment.refunded', workspaceId: payment.workspaceId, tx,
+          dedupeKey: `payment.refunded:${refund.id}`,
+          variables: { refund_amount: formatMoney(input.amount, payment.currency), amount: formatMoney(input.amount, payment.currency), currency: payment.currency, reference: payment.reference },
+          actionUrl: '/billing', payload: { paymentId: payment.id, refundId: refund.id },
+        });
+      }
       return { refundId: refund.id, payment: updated, subscription, suspended };
     });
   }

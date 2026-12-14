@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { SupportPriority, SupportTicketStatus, SubscriptionStatus, UserStatus } from '@prisma/client';
+import { SubscriptionStatus, UserStatus } from '@prisma/client';
 import { IsArray, IsBoolean, IsDefined, IsEnum, IsObject, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
 import { PageQueryDto } from '../billing/billing.dto';
 
@@ -51,17 +51,3 @@ export class SaveSettingsDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => SetSettingDto) settings!: SetSettingDto[];
 }
 
-export class ListTicketsDto extends PageQueryDto {
-  @IsOptional() @IsEnum(SupportTicketStatus) status?: SupportTicketStatus;
-  @IsOptional() @IsEnum(SupportPriority) priority?: SupportPriority;
-  @IsOptional() @IsString() workspaceId?: string;
-}
-
-export class UpdateTicketDto {
-  @IsOptional() @IsEnum(SupportTicketStatus) status?: SupportTicketStatus;
-  @IsOptional() @IsEnum(SupportPriority) priority?: SupportPriority;
-}
-
-export class ReplyTicketDto {
-  @IsString() @MinLength(1) @MaxLength(4000) body!: string;
-}
