@@ -8,6 +8,11 @@ export async function handleSocialOAuthCallback(
   request: NextRequest,
   provider: string,
 ): Promise<Response> {
+  const publicOrigin = getPublicOrigin(request);
+  if (!publicOrigin) {
+    console.error(`[oauth:${provider}] Could not resolve the public frontend origin`);
+    return Response.json({ error: "OAuth callback host is not configured" }, { status: 503 });
+  }
   const backendApiBase = (
     process.env.BACKEND_API_URL ??
     (process.env.NODE_ENV === "development" ? "http://127.0.0.1:4100/api/v1" : "")
@@ -15,7 +20,7 @@ export async function handleSocialOAuthCallback(
 
   if (!backendApiBase) {
     console.error(`[oauth:${provider}] BACKEND_API_URL is missing in this deployment`);
-    return redirectToLanding(request, { socialOAuth: "error", code: "BACKEND_UNAVAILABLE" });
+    return redirectToLanding(publicOrigin, { socialOAuth: "error", code: "BACKEND_UNAVAILABLE" });
   }
 
   const forwarded = new URLSearchParams();
@@ -34,7 +39,7 @@ export async function handleSocialOAuthCallback(
     });
   } catch {
     console.error(`[oauth:${provider}] Could not reach the configured backend service`);
-    return redirectToLanding(request, { socialOAuth: "error", code: "BACKEND_UNAVAILABLE" });
+    return redirectToLanding(publicOrigin, { socialOAuth: "error", code: "BACKEND_UNAVAILABLE" });
   }
 
   const body = (await response.json().catch(() => null)) as {
@@ -44,11 +49,11 @@ export async function handleSocialOAuthCallback(
 
   if (!response.ok || !body?.success || typeof body.data?.redirectUrl !== "string") {
     console.error(`[oauth:${provider}] Backend callback returned an invalid response (HTTP ${response.status})`);
-    return redirectToLanding(request, { socialOAuth: "error", code: "UPSTREAM_ERROR" });
+    return redirectToLanding(publicOrigin, { socialOAuth: "error", code: "UPSTREAM_ERROR" });
   }
 
   try {
-    const backendTarget = new URL(body.data.redirectUrl, request.nextUrl.origin);
+    const backendTarget = new URL(body.data.redirectUrl, publicOrigin);
     if (backendTarget.pathname !== "/connection") {
       throw new Error("Unexpected OAuth callback destination");
     }
@@ -63,15 +68,54 @@ export async function handleSocialOAuthCallback(
       const value = backendTarget.searchParams.get(key);
       if (value) params[key] = value;
     }
-    return redirectToLanding(request, params);
+    return redirectToLanding(publicOrigin, params);
   } catch {
     console.error(`[oauth:${provider}] Backend callback returned an invalid destination`);
-    return redirectToLanding(request, { socialOAuth: "error", code: "UPSTREAM_ERROR" });
+    return redirectToLanding(publicOrigin, { socialOAuth: "error", code: "UPSTREAM_ERROR" });
   }
 }
 
-function redirectToLanding(request: NextRequest, params: Record<string, string>): Response {
-  const target = new URL("/connection", request.nextUrl.origin);
+function getPublicOrigin(request: NextRequest): string {
+  const configured = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_BASE_URL,
+    process.env.RENDER_EXTERNAL_URL,
+  ];
+  for (const candidate of configured) {
+    if (!candidate) continue;
+    try {
+      const url = new URL(candidate);
+      if (process.env.NODE_ENV === "production" && (url.protocol !== "https:" || isLoopback(url.hostname))) {
+        continue;
+      }
+      return url.origin;
+    } catch {
+      console.error("[oauth] Ignoring an invalid configured public frontend URL");
+    }
+  }
+
+  const renderHostname = process.env.RENDER_EXTERNAL_HOSTNAME;
+  if (renderHostname) return `https://${renderHostname}`;
+
+  const requestOrigin = request.nextUrl.origin;
+  if (process.env.NODE_ENV !== "production" || !isLoopback(new URL(requestOrigin).hostname)) {
+    return requestOrigin;
+  }
+  return "";
+}
+
+function isLoopback(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "::1" ||
+    /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+function redirectToLanding(origin: string, params: Record<string, string>): Response {
+  const target = new URL("/connection", origin);
   for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
   return Response.redirect(target, 302);
 }

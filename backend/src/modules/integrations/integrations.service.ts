@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
@@ -181,6 +181,7 @@ interface SelectionPayload {
 
 @Injectable()
 export class IntegrationsService {
+  private readonly logger = new Logger(IntegrationsService.name);
   private readonly adapters: Record<SocialProduct, SocialAdapter>;
   private readonly jwtSecret: string;
   private readonly baseUrl: string;
@@ -504,7 +505,17 @@ export class IntegrationsService {
       };
     } catch (error) {
       if (error instanceof IntegrationError) {
+        this.logger.warn(`OAuth ${payload.p} failed: ${error.code} (HTTP ${error.getStatus()})`);
         return this.errorOutcome(error.code, error.message, payload.w, payload.p);
+      }
+      if (error instanceof UpstreamHttpError) {
+        this.logger.warn(
+          `OAuth ${payload.p} provider request failed: ${error.kind} (HTTP ${error.httpStatus ?? 'unknown'}, code ${error.providerCode ?? 'unknown'})`,
+        );
+      } else {
+        this.logger.error(
+          `OAuth ${payload.p} failed unexpectedly (${error instanceof Error ? error.name : typeof error})`,
+        );
       }
       // A scope the app is not approved for is a configuration issue, not a
       // revoked account — tell the person to fix the product approval.
