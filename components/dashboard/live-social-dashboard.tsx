@@ -22,10 +22,8 @@ const dateString = (date: Date) => date.toISOString().slice(0, 10);
 const number = (value: number | null) => value == null ? "—" : new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, notation: Math.abs(value) >= 1_000_000 ? "compact" : "standard" }).format(value);
 
 export function LiveSocialDashboard() {
-  const today = new Date();
-  const monthAgo = new Date(today); monthAgo.setDate(monthAgo.getDate() - 29);
-  const [since, setSince] = useState(dateString(monthAgo));
-  const [until, setUntil] = useState(dateString(today));
+  const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
   const [accountIds, setAccountIds] = useState<string[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [metric, setMetric] = useState("followers");
@@ -35,7 +33,16 @@ export function LiveSocialDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const today = new Date();
+    const monthAgo = new Date(today);
+    monthAgo.setDate(monthAgo.getDate() - 29);
+    setSince(dateString(monthAgo));
+    setUntil(dateString(today));
+  }, []);
+
   const load = useCallback(async () => {
+    if (!since || !until) return;
     setLoading(true); setError(null);
     try {
       await workspaceService.initialize();
