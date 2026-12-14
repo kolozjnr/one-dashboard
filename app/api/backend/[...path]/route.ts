@@ -14,7 +14,7 @@ async function proxy(request: Request, context: BackendRouteContext): Promise<Re
         success: false,
         error: {
           code: "BACKEND_URL_NOT_CONFIGURED",
-          message: "Set BACKEND_API_URL to the public URL of the deployed API service",
+          message: "Set BACKEND_API_URL to a URL reachable from the deployed frontend service",
           details: [],
         },
         meta: {},

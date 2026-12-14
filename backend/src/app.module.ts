@@ -20,6 +20,36 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { WebsitesModule } from './modules/websites/websites.module';
 
+function productionOAuthRedirectUri() {
+  return Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .allow('')
+    .optional()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string()
+        .uri({ scheme: ['https'] })
+        .allow('')
+        .optional()
+        .custom((value, helpers) => {
+          if (!value) return value;
+          const hostname = new URL(value).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+          if (
+            hostname === 'localhost' ||
+            hostname.endsWith('.localhost') ||
+            hostname === '::1' ||
+            /^127(?:\.\d{1,3}){3}$/.test(hostname)
+          ) {
+            return helpers.error('any.invalid');
+          }
+          return value;
+        })
+        .messages({
+          'any.invalid': 'OAuth redirect URI overrides must use a public HTTPS host in production; localhost and loopback URLs are not valid.',
+        }),
+    });
+}
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -36,7 +66,29 @@ import { WebsitesModule } from './modules/websites/websites.module';
         // EACCES before any request is served. Keep the default outside it.
         PORT: Joi.number().port().default(4100),
         APP_VERSION: Joi.string().default('0.1.0'),
-        APP_BASE_URL: Joi.string().uri({ scheme: ['http', 'https'] }).required(),
+        APP_BASE_URL: Joi.string()
+          .uri({ scheme: ['http', 'https'] })
+          .required()
+          .when('NODE_ENV', {
+            is: 'production',
+            then: Joi.string()
+              .uri({ scheme: ['https'] })
+              .custom((value, helpers) => {
+                const hostname = new URL(value).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+                if (
+                  hostname === 'localhost' ||
+                  hostname.endsWith('.localhost') ||
+                  hostname === '::1' ||
+                  /^127(?:\.\d{1,3}){3}$/.test(hostname)
+                ) {
+                  return helpers.error('any.invalid');
+                }
+                return value;
+              })
+              .messages({
+                'any.invalid': 'APP_BASE_URL must be the public HTTPS frontend origin in production; localhost and loopback URLs are not valid.',
+              }),
+          }),
         TRACKING_API_URL: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
         JWT_SECRET: Joi.string().min(32).required(),
         AUTH_ACCESS_TTL_SECONDS: Joi.number().integer().min(60).default(300),
@@ -62,25 +114,32 @@ import { WebsitesModule } from './modules/websites/websites.module';
         // see backend/docs/meta-integrations.md).
         META_APP_ID: Joi.string().allow('').optional(),
         META_APP_SECRET: Joi.string().allow('').optional(),
-        META_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        META_REDIRECT_URI: productionOAuthRedirectUri(),
         META_INSTAGRAM_APP_ID: Joi.string().allow('').optional(),
         META_INSTAGRAM_APP_SECRET: Joi.string().allow('').optional(),
-        META_INSTAGRAM_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        META_INSTAGRAM_REDIRECT_URI: productionOAuthRedirectUri(),
         // TikTok Login Kit + Display API (optional; see backend/docs/social-integrations.md)
         TIKTOK_CLIENT_KEY: Joi.string().allow('').optional(),
         TIKTOK_CLIENT_SECRET: Joi.string().allow('').optional(),
-        TIKTOK_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        TIKTOK_REDIRECT_URI: productionOAuthRedirectUri(),
         // Optional Login Kit platform override. Unset = inferred from the
         // redirect URI (loopback -> desktop, otherwise web).
         TIKTOK_LOGIN_KIT_PLATFORM: Joi.string().valid('web', 'desktop').allow('').optional(),
         // TikTok API for Business — a separate, separately gated product
         TIKTOK_BUSINESS_APP_ID: Joi.string().allow('').optional(),
         TIKTOK_BUSINESS_SECRET: Joi.string().allow('').optional(),
-        TIKTOK_BUSINESS_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        TIKTOK_BUSINESS_REDIRECT_URI: productionOAuthRedirectUri(),
         // X OAuth 2.0 (PKCE); the consumer pair below is the OAuth 1.0a strategy
         X_CLIENT_ID: Joi.string().allow('').optional(),
         X_CLIENT_SECRET: Joi.string().allow('').optional(),
-        X_REDIRECT_URI: Joi.string().uri({ scheme: ['http', 'https'] }).allow('').optional(),
+        X_REDIRECT_URI: productionOAuthRedirectUri(),
+        YOUTUBE_REDIRECT_URI: productionOAuthRedirectUri(),
+        LINKEDIN_REDIRECT_URI: productionOAuthRedirectUri(),
+        PINTEREST_REDIRECT_URI: productionOAuthRedirectUri(),
+        THREADS_REDIRECT_URI: productionOAuthRedirectUri(),
+        SNAPCHAT_REDIRECT_URI: productionOAuthRedirectUri(),
+        SPOTIFY_REDIRECT_URI: productionOAuthRedirectUri(),
+        SLACK_REDIRECT_URI: productionOAuthRedirectUri(),
         X_CONSUMER_KEY: Joi.string().allow('').optional(),
         X_SECRET_KEY: Joi.string().allow('').optional(),
         // App-only bearer: never used for user-authorized reads (documented)
