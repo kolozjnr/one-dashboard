@@ -3,6 +3,7 @@ ALTER TABLE "Website"
   ADD COLUMN "trackingEnabled" BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN "trackingSettings" JSONB;
 CREATE UNIQUE INDEX "Website_siteId_key" ON "Website"("siteId");
+ALTER TABLE "Website" ALTER COLUMN "siteId" DROP DEFAULT;
 
 CREATE TABLE "WebsiteEvent" (
   "id" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -26,6 +27,7 @@ CREATE TABLE "WebsiteEvent" (
   CONSTRAINT "WebsiteEvent_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "WebsiteEvent_workspaceId_websiteId_fkey" FOREIGN KEY ("workspaceId", "websiteId") REFERENCES "Website"("workspaceId", "id") ON DELETE CASCADE ON UPDATE CASCADE
 );
+ALTER TABLE "WebsiteEvent" ALTER COLUMN "id" DROP DEFAULT;
 CREATE UNIQUE INDEX "WebsiteEvent_websiteId_eventId_key" ON "WebsiteEvent"("websiteId", "eventId");
 CREATE INDEX "WebsiteEvent_workspaceId_websiteId_occurredAt_idx" ON "WebsiteEvent"("workspaceId", "websiteId", "occurredAt");
 CREATE INDEX "WebsiteEvent_websiteId_sessionId_occurredAt_idx" ON "WebsiteEvent"("websiteId", "sessionId", "occurredAt");
