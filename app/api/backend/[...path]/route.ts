@@ -5,7 +5,14 @@ const backendApiBase = (
   (process.env.NODE_ENV === "development" ? "http://127.0.0.1:4100/api/v1" : "")
 ).replace(/\/+$/, "");
 const forwardedRequestHeaders = ["accept", "content-type", "cookie", "origin", "user-agent", "x-csrf-token"];
-const forwardedResponseHeaders = ["cache-control", "content-type", "retry-after", "x-request-id"];
+const forwardedResponseHeaders = [
+  "cache-control",
+  "content-disposition",
+  "content-type",
+  "retry-after",
+  "x-content-type-options",
+  "x-request-id",
+];
 
 async function proxy(request: Request, context: BackendRouteContext): Promise<Response> {
   if (!backendApiBase) {

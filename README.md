@@ -60,7 +60,7 @@ The dashboard shell is in `app/(dash)/layout.tsx`, with navigation in `component
 - `/analytics` — website analytics, including overview, traffic, pages, events, visitors, devices, conversions, and real-time views
 - `/audience` — audience insights
 - `/compare` — cross-platform comparisons
-- `/reports` — report views and controls
+- `/reports` — generate, preview, download and delete workspace PDF/CSV/XLSX reports, with background jobs for large exports
 - `/performance` — performance charts
 - `/user` — user and account information
 - `/billing` — plan and billing information

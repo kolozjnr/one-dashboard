@@ -1,126 +1,110 @@
-import type { Metadata } from "next";
+"use client";
 
-export const metadata: Metadata = {
-  // Reference quirk kept: support.blade.php sets @section('title', 'Dashboard'),
-  // so the tab reads "Dashboard" in the original app too.
-  title: "Dashboard | Metrispot",
-};
+import { useCallback, useEffect, useState } from "react";
+import { apiRequest } from "@/lib/api-client";
 
-/**
- * Support page — ported from items/support.blade.php (served by
- * dashboard/support.blade.php on the reference's /support route).
- * The contact form is inert in the reference (no action/handler).
- */
+type Status = "OPEN" | "IN_PROGRESS" | "WAITING_ON_CUSTOMER" | "RESOLVED" | "CLOSED";
+type Attachment = { id: string; fileName: string; size: number };
+type Message = { id: string; body: string; isStaff: boolean; createdAt: string; attachments: Attachment[] };
+type Ticket = { id: string; subject: string; category: string; status: Status; priority: string; createdAt: string; updatedAt: string; messages: number };
+type Detail = Ticket & { messages: Message[]; attachments: Attachment[] };
+type Workspace = { id: string; name: string };
+const labels: Record<Status, string> = { OPEN: "Open", IN_PROGRESS: "In progress", WAITING_ON_CUSTOMER: "Waiting on you", RESOLVED: "Resolved", CLOSED: "Closed" };
+const field = "w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm";
+
 export default function SupportPage() {
-  return (
-    <div className="max-w-6xl mx-auto p-6">
-      <div className="flex gap-4">
-        {/* Left Side - Contact Form */}
-        <div className="flex-1">
-          <h2 className="text-2xl font-bold mb-2">
-            Get In <span className="text-orange-500">Touch</span>
-          </h2>
-          <p className="text-muted mb-6 text-sm">
-            Fulio interger aget pharetra facilisis sed maecenas adipiscing. Eu
-            leo molestis vel, ornare non id blandit netus.
-          </p>
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [selected, setSelected] = useState<Detail | null>(null);
+  const [subject, setSubject] = useState("");
+  const [category, setCategory] = useState("general");
+  const [body, setBody] = useState("");
+  const [reply, setReply] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-          <form className="space-y-4">
-            <div>
-              <input
-                type="text"
-                placeholder="Name *"
-                className="w-full px-4 py-2 border border-line rounded-md"
-                required
-              />
-            </div>
+  const refreshTickets = useCallback(async (id: string) => {
+    const result = await apiRequest<{ items: Ticket[] }>(`workspaces/${id}/support/tickets`);
+    setTickets(result.items);
+  }, []);
 
-            <div>
-              <input
-                type="email"
-                placeholder="Email"
-                className="w-full px-4 py-2 border border-line rounded-md"
-              />
-            </div>
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void apiRequest<Workspace[]>("workspaces").then((rows) => {
+        setWorkspaces(rows);
+        const saved = sessionStorage.getItem("metrispot.workspace");
+        const selectedWorkspace = rows.find((row) => row.id === saved) ?? rows[0];
+        if (selectedWorkspace) { setWorkspaceId(selectedWorkspace.id); sessionStorage.setItem("metrispot.workspace", selectedWorkspace.id); }
+        setLoading(false);
+      }).catch((cause: unknown) => { setError(cause instanceof Error ? cause.message : "Could not load workspaces"); setLoading(false); });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
-            <div>
-              <input
-                type="tel"
-                placeholder="Phone Number *"
-                className="w-full px-4 py-2 border border-line rounded-md"
-                required
-              />
-            </div>
+  useEffect(() => {
+    if (!workspaceId) return;
+    const timer = window.setTimeout(() => { void refreshTickets(workspaceId).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load tickets")); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [workspaceId, refreshTickets]);
 
-            <div>
-              <select className="w-full px-4 py-2 border border-line rounded-md text-faint">
-                <option value="">How did you find us?</option>
-                <option value="google">Google</option>
-                <option value="referral">Referral</option>
-                <option value="social">Social Media</option>
-              </select>
-            </div>
+  const openTicket = async (ticketId: string) => {
+    if (!workspaceId) return;
+    setError("");
+    try { setSelected(await apiRequest<Detail>(`workspaces/${workspaceId}/support/tickets/${ticketId}`)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not open ticket"); }
+  };
 
-            <button
-              type="submit"
-              className="w-full bg-orange-500 text-white py-2 rounded-md hover:bg-orange-600 transition-colors"
-            >
-              SEND
-            </button>
+  const createTicket = async (event: React.FormEvent) => {
+    event.preventDefault(); if (!workspaceId) return;
+    setBusy(true); setError("");
+    try {
+      const created = await apiRequest<Ticket>(`workspaces/${workspaceId}/support/tickets`, { method: "POST", body: { subject, category, body } });
+      setSubject(""); setBody(""); setNotice("Support ticket created"); await refreshTickets(workspaceId); await openTicket(created.id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create ticket"); }
+    finally { setBusy(false); }
+  };
 
-            {/* Contact Details */}
-            <div className="flex gap-8 pt-4">
-              <div className="flex items-center gap-2">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"
-                  />
-                </svg>
-                <span className="text-sm">03 9426 1234</span>
-              </div>
+  const sendReply = async () => {
+    if (!selected || !reply.trim()) return;
+    setBusy(true); setError("");
+    try {
+      await apiRequest(`workspaces/${workspaceId}/support/tickets/${selected.id}/messages`, { method: "POST", body: { body: reply.trim() } });
+      setReply(""); setNotice("Reply sent"); await refreshTickets(workspaceId); await openTicket(selected.id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not send reply"); }
+    finally { setBusy(false); }
+  };
 
-              <div className="flex items-center gap-2">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                  />
-                </svg>
-                <span className="text-sm">03 9426 1234</span>
-              </div>
+  const upload = async () => {
+    if (!selected || !file) return;
+    const form = new FormData(); form.append("file", file); setBusy(true); setError("");
+    try {
+      await apiRequest(`workspaces/${workspaceId}/support/tickets/${selected.id}/attachments`, { method: "POST", body: form });
+      setFile(null); setNotice("Attachment uploaded"); await openTicket(selected.id);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not upload attachment"); }
+    finally { setBusy(false); }
+  };
 
-              <div className="flex items-center gap-2">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                  />
-                </svg>
-                <span className="text-sm">info@natc.com.au</span>
-              </div>
-            </div>
-          </form>
-        </div>
+  const reopen = async () => {
+    if (!selected) return;
+    setBusy(true);
+    try { await apiRequest(`workspaces/${workspaceId}/support/tickets/${selected.id}/reopen`, { method: "POST" }); await refreshTickets(workspaceId); await openTicket(selected.id); setNotice("Ticket reopened"); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not reopen ticket"); }
+    finally { setBusy(false); }
+  };
 
-        {/* Right Side - Map */}
-        <div className="flex-1">
-          <iframe
-            src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d15852.828409477237!2d3.3193738762188576!3d6.621175958709825!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x103b91654f1e34f1%3A0xc18831c58086ddff!2sIjaiye%2C%20Lagos%20102212%2C%20Lagos!5e0!3m2!1sen!2sng!4v1729847891517!5m2!1sen!2sng"
-            className="w-full h-full min-h-[400px] rounded-md"
-            style={{ border: 0 }}
-            allowFullScreen
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-          />
-        </div>
-      </div>
-    </div>
-  );
+  return <main className="mx-auto max-w-6xl space-y-6 p-5 sm:p-8">
+    <header className="flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-xs text-faint">Help center</p><h1 className="text-2xl font-bold sm:text-[28px]">Support</h1><p className="mt-1 text-sm text-muted">Create a ticket and follow replies from our support team.</p></div>{workspaces.length > 1 && <label className="text-xs text-muted">Workspace<select value={workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); sessionStorage.setItem("metrispot.workspace", event.target.value); setSelected(null); }} className="ml-2 rounded-lg border border-line bg-surface px-3 py-2">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}</header>
+    {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}{notice && <p className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+    {loading ? <p className="text-sm text-muted">Loading support…</p> : <div className="grid gap-6 lg:grid-cols-[minmax(280px,0.8fr)_1.2fr]">
+      <section className="space-y-5"><form onSubmit={createTicket} className="space-y-3 rounded-2xl border border-line bg-surface p-5"><h2 className="font-semibold">Create a ticket</h2><input value={subject} onChange={(event) => setSubject(event.target.value)} required minLength={3} maxLength={200} placeholder="Subject" className={field}/><select value={category} onChange={(event) => setCategory(event.target.value)} className={field}><option value="general">General</option><option value="billing">Billing</option><option value="technical">Technical issue</option><option value="account">Account</option><option value="feedback">Feedback</option></select><textarea value={body} onChange={(event) => setBody(event.target.value)} required maxLength={4000} rows={4} placeholder="Describe how we can help" className={field}/><button disabled={busy || !workspaceId} className="rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Submit ticket</button></form>
+      <section className="rounded-2xl border border-line bg-surface p-5"><h2 className="mb-3 font-semibold">Your tickets</h2><div className="space-y-2">{tickets.map((ticket) => <button key={ticket.id} onClick={() => void openTicket(ticket.id)} className={`w-full rounded-xl border p-3 text-left ${selected?.id === ticket.id ? "border-brand" : "border-line"}`}><span className="flex items-center justify-between gap-2"><b className="truncate text-sm">{ticket.subject}</b><span className="shrink-0 rounded-full bg-sunken px-2 py-1 text-[10px]">{labels[ticket.status]}</span></span><span className="mt-1 block text-[11px] text-muted">{ticket.category} · Updated {new Date(ticket.updatedAt).toLocaleDateString()}</span></button>)}{tickets.length === 0 && <p className="text-sm text-muted">You don’t have any support tickets yet.</p>}</div></section></section>
+      <section className="min-h-80 rounded-2xl border border-line bg-surface p-5">{selected ? <><div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4"><div><p className="text-[10px] text-faint">{selected.category} · {selected.priority}</p><h2 className="mt-1 text-lg font-semibold">{selected.subject}</h2></div><span className="rounded-full bg-sunken px-3 py-1 text-xs">{labels[selected.status]}</span></div><div className="space-y-3 py-4">{selected.messages.map((message) => <article key={message.id} className={`rounded-xl p-4 ${message.isStaff ? "bg-orange-50" : "bg-sunken"}`}><p className="mb-2 text-[10px] font-semibold">{message.isStaff ? "Support team" : "You"}<span className="ml-2 font-normal text-faint">{new Date(message.createdAt).toLocaleString()}</span></p><p className="whitespace-pre-wrap text-sm leading-6">{message.body}</p><AttachmentLinks workspaceId={workspaceId} ticketId={selected.id} files={message.attachments}/></article>)}</div><div className="border-t border-line pt-4"><AttachmentLinks workspaceId={workspaceId} ticketId={selected.id} files={selected.attachments}/>{selected.status === "CLOSED" || selected.status === "RESOLVED" ? <button disabled={busy} onClick={() => void reopen()} className="mt-4 rounded-lg border border-line px-4 py-2 text-sm">Reopen ticket</button> : <><textarea value={reply} onChange={(event) => setReply(event.target.value)} rows={3} placeholder="Write a reply" className={`${field} mt-3`}/><div className="mt-2 flex flex-wrap items-center justify-between gap-3"><label className="text-xs text-muted">Attach file<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp,text/plain" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="ml-2 max-w-48 text-xs"/></label><button disabled={busy || !reply.trim()} onClick={() => void sendReply()} className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Send reply</button></div>{file && <div className="mt-2 flex items-center justify-between text-xs"><span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span><button disabled={busy} onClick={() => void upload()} className="text-brand underline">Upload attachment</button></div>}<p className="mt-2 text-[10px] text-faint">PDF, PNG, JPEG, WebP, or plain text · maximum 10 MB.</p></>}</div></> : <div className="grid min-h-72 place-items-center text-center"><p className="text-sm text-muted">Choose a ticket to view its conversation.</p></div>}</section>
+    </div>}
+  </main>;
 }
+
+function AttachmentLinks({ workspaceId, ticketId, files }: { workspaceId: string; ticketId: string; files: Attachment[] }) { if (!files?.length) return null; return <ul className="mt-2 space-y-1">{files.map((file) => <li key={file.id}><a className="text-xs text-brand underline" href={`/api/backend/workspaces/${workspaceId}/support/tickets/${ticketId}/attachments/${file.id}`}>{file.fileName} · {(file.size / 1024).toFixed(0)} KB</a></li>)}</ul>; }

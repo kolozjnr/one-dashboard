@@ -6,11 +6,11 @@ export const metadata: Metadata = {
 };
 
 /**
- * Reports module — pick a report type, apply filters (date range,
- * platform, account, website), generate a mocked report, preview it and
- * export CSV (real client-side Blob) or PDF (simulated in this
- * frontend-only build). No backend: report data comes from
- * lib/analytics/reports-data.ts.
+ * Reports module — pick a report type, apply filters (date range, platform,
+ * account, website, metrics), choose PDF, CSV or XLSX, then generate. Large
+ * reports run in the background; the page polls until they complete. Every
+ * report is stored under the workspace, previewed from its persisted document
+ * and downloaded through the guarded backend route rather than a public file.
  */
 export default function ReportsPage() {
   return (
