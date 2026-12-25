@@ -1,6 +1,7 @@
 import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { RequestContextService, normalizeIpAddress } from '../request-context.service';
 
 interface RequestWithId extends Request {
   requestId: string;
@@ -9,6 +10,8 @@ interface RequestWithId extends Request {
 @Injectable()
 export class RequestLoggingMiddleware implements NestMiddleware {
   private readonly logger = new Logger('HTTP');
+
+  constructor(private readonly requestContext: RequestContextService) {}
 
   use(request: RequestWithId, response: Response, next: NextFunction): void {
     const startedAt = Date.now();
@@ -27,6 +30,10 @@ export class RequestLoggingMiddleware implements NestMiddleware {
       );
     });
 
-    next();
+    const context = {
+      requestId: request.requestId,
+      ipAddress: normalizeIpAddress(request.ip ?? request.socket?.remoteAddress),
+    };
+    this.requestContext.run(context, () => next());
   }
 }

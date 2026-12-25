@@ -9,18 +9,20 @@ const subscriber = {
   'workspace.view': 'View workspace settings and activity', 'workspace.update': 'Update workspace settings', 'workspace.billing': 'Manage workspace billing', 'workspace.transfer_ownership': 'Transfer workspace ownership',
 };
 const admin = {
-  'admin.users.view': 'View platform users', 'admin.users.manage': 'Manage platform users', 'admin.users.suspend': 'Suspend platform users',
+  'admin.dashboard.view': 'View the platform overview and financial dashboard',
+  'admin.users.view': 'View platform users', 'admin.users.manage': 'Manage platform users', 'admin.users.suspend': 'Suspend platform users', 'admin.users.delete': 'Delete or anonymize platform users',
   'admin.subscribers.view': 'View subscribers', 'admin.subscribers.manage': 'Manage subscribers',
   'admin.subscriptions.view': 'View subscriptions', 'admin.subscriptions.manage': 'Manage subscriptions', 'admin.subscriptions.activate': 'Activate subscriptions',
   'admin.payments.view': 'View payments', 'admin.payments.manage': 'Manage payments', 'admin.payments.refund': 'Refund payments',
+  'admin.coupons.view': 'View coupons', 'admin.coupons.manage': 'Manage coupons',
   'admin.integrations.view': 'View platform integrations', 'admin.integrations.manage': 'Manage platform integrations',
   'admin.settings.view': 'View platform settings', 'admin.settings.manage': 'Manage platform settings',
   'admin.support.view': 'View support requests', 'admin.support.manage': 'Manage support requests',
 };
 const adminRoles = {
   'super-admin': Object.keys(admin),
-  administrator: Object.keys(admin).filter((p) => !['admin.users.suspend', 'admin.payments.refund'].includes(p)),
-  'finance-manager': ['admin.subscribers.view', 'admin.subscriptions.view', 'admin.subscriptions.manage', 'admin.subscriptions.activate', 'admin.payments.view', 'admin.payments.manage', 'admin.payments.refund'],
+  administrator: Object.keys(admin).filter((p) => !['admin.users.suspend', 'admin.users.delete', 'admin.payments.refund'].includes(p)),
+  'finance-manager': ['admin.dashboard.view', 'admin.subscribers.view', 'admin.subscriptions.view', 'admin.subscriptions.manage', 'admin.subscriptions.activate', 'admin.payments.view', 'admin.payments.manage', 'admin.payments.refund', 'admin.coupons.view', 'admin.coupons.manage'],
   'support-agent': ['admin.users.view', 'admin.subscribers.view', 'admin.support.view', 'admin.support.manage'],
   'integration-manager': ['admin.integrations.view', 'admin.integrations.manage'],
 };
@@ -55,6 +57,51 @@ async function main() {
     await prisma.planFeature.deleteMany({ where: { planId: row.id } });
     await prisma.planFeature.createMany({ data: features.map(([key, label]) => ({ planId: row.id, key, label })) });
   }
+  // Platform settings seed with create-only upserts so administrator changes are
+  // preserved when the seed is re-run.
+  const systemSettings = {
+    'system.defaultCurrency': 'USD',
+    'system.defaultTimezone': 'UTC',
+    'system.defaultLanguage': 'en',
+    'system.registrationEnabled': true,
+    'system.maintenanceMode': false,
+    'system.freePlanEnabled': true,
+    'system.defaultPlanKey': 'free',
+    'system.defaultTheme': 'system',
+  };
+  for (const [key, value] of Object.entries(systemSettings)) {
+    await prisma.systemSetting.upsert({ where: { key }, update: {}, create: { key, value } });
+  }
+  const featureFlags = [
+    { key: 'ai_insights', plans: ['professional', 'business', 'enterprise'] },
+    { key: 'advanced_reports', plans: ['professional', 'business', 'enterprise'] },
+    { key: 'website_analytics', plans: ['starter', 'professional', 'business', 'enterprise'] },
+    { key: 'team_collaboration', plans: ['professional', 'business', 'enterprise'] },
+    { key: 'custom_dashboard_widgets', plans: ['business', 'enterprise'] },
+    { key: 'scheduled_reports', plans: ['business', 'enterprise'] },
+    { key: 'cross_platform_comparisons', plans: ['professional', 'business', 'enterprise'] },
+  ];
+  for (const flag of featureFlags) {
+    await prisma.featureFlag.upsert({
+      where: { scopeKey: `feature:${flag.key}` },
+      update: {},
+      create: { scopeKey: `feature:${flag.key}`, key: flag.key, enabled: true, config: { plans: flag.plans } },
+    });
+  }
+  await prisma.brandSettings.upsert({
+    where: { scopeKey: 'platform' },
+    update: {},
+    create: {
+      scopeKey: 'platform',
+      name: 'Metrispot',
+      description: 'Clear insights for every channel.',
+      primaryColor: '#ff5c39',
+      secondaryColor: '#161c2d',
+      accentColor: '#7556cf',
+      supportEmail: 'support@metrispot.com',
+      publicUrl: 'https://metrispot.com',
+    },
+  });
   // Optional bootstrap: grant Super Admin to an existing user, e.g.
   //   ADMIN_EMAIL=admin@example.com npm run db:seed
   if (process.env.ADMIN_EMAIL) {

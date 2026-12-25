@@ -1,19 +1,41 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
+import { FREE_PLAN_KEY } from './entitlements.constants';
 import { serializePlan } from './billing.util';
 import type { CreatePlanDto, UpdatePlanDto } from './billing.dto';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
+
+function assertUniqueFeatureKeys(features: { key: string }[] | undefined): void {
+  if (!features) return;
+  const seen = new Set<string>();
+  for (const feature of features) {
+    const key = feature.key.trim();
+    if (!key) throw new BadRequestException('Feature keys cannot be empty');
+    if (seen.has(key)) throw new BadRequestException(`Duplicate feature key: ${key}`);
+    seen.add(key);
+  }
+}
 
 // Subscription plan catalog. Plans are platform-scoped rows; every limit they carry
 // is read back from the database by EntitlementsService — never from a request body.
 @Injectable()
 export class PlansService {
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+    @Optional() private readonly settings?: PlatformSettingsService,
+  ) {}
 
   async catalog() {
-    const plans = await this.prisma.subscriptionPlan.findMany({ where: { isActive: true }, include: { features: true }, orderBy: { displayOrder: 'asc' } });
+    const freePlanEnabled = this.settings ? (await this.settings.getSystemSettings()).freePlanEnabled : true;
+    const plans = await this.prisma.subscriptionPlan.findMany({
+      where: { isActive: true, ...(freePlanEnabled ? {} : { key: { not: FREE_PLAN_KEY } }) },
+      include: { features: true },
+      orderBy: { displayOrder: 'asc' },
+    });
     return plans.map(serializePlan);
   }
 
@@ -29,6 +51,7 @@ export class PlansService {
   }
 
   async create(actor: AuthenticatedRequest['user'], input: CreatePlanDto) {
+    assertUniqueFeatureKeys(input.features);
     const key = input.key.toLowerCase();
     const existing = await this.prisma.subscriptionPlan.findUnique({ where: { key }, select: { id: true } });
     if (existing) throw new ConflictException('A plan with this key already exists');
@@ -66,6 +89,7 @@ export class PlansService {
     const existing = await this.prisma.subscriptionPlan.findUnique({ where: { id: planId }, select: { id: true } });
     if (!existing) throw new NotFoundException('Plan not found');
     const { features, ...fields } = input;
+    assertUniqueFeatureKeys(features);
     const data: Prisma.SubscriptionPlanUpdateInput = {};
     if (fields.name !== undefined) data.name = fields.name.trim();
     if (fields.description !== undefined) data.description = fields.description.trim();
@@ -88,7 +112,9 @@ export class PlansService {
         await tx.planFeature.deleteMany({ where: { planId } });
         if (features.length) await tx.planFeature.createMany({ data: features.map((feature) => ({ planId, key: feature.key, label: feature.label, value: feature.value })) });
       }
-      await this.audit.record({ actorId: actor?.userId ?? null, action: 'plan.updated', targetType: 'plan', targetId: planId, metadata: { fields: Object.keys(fields) } }, tx);
+      const changedFields = Object.keys(fields);
+      if (features !== undefined) changedFields.push('features');
+      await this.audit.record({ actorId: actor?.userId ?? null, action: 'plan.updated', targetType: 'plan', targetId: planId, metadata: { fields: changedFields } }, tx);
     });
     return this.detail(planId);
   }

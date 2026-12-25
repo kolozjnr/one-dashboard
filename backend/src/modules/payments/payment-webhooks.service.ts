@@ -7,6 +7,7 @@ import { bodyDigest } from './gateway.util';
 import { PaymentGatewaysService } from './payment-gateways.service';
 import { PaymentProcessingService, PaymentVerificationError, type ProviderEvidence } from './payment-processing.service';
 import { isUniqueViolation } from './prisma-errors';
+import { sanitizeProviderPayload } from '../analytics/provider-response-capture';
 
 const MAX_WEBHOOK_BYTES = 1_000_000;
 
@@ -64,7 +65,6 @@ export class PaymentWebhooksService {
         signatureValid: false,
         status: 'REJECTED',
         summary: 'Invalid webhook signature',
-        payload: event?.raw,
       });
       await this.audit.record({
         actorId: null,
@@ -95,7 +95,13 @@ export class PaymentWebhooksService {
       signatureValid: true,
       status: 'RECEIVED',
       summary: 'Signature verified',
-      payload: event.raw,
+      payload: {
+        type: event.type,
+        kind: event.kind,
+        outcome: event.outcome,
+        amount: event.amount,
+        currency: event.currency,
+      },
       replayFailed: true,
     });
     if (!created) {
@@ -232,7 +238,9 @@ export class PaymentWebhooksService {
             signatureValid: input.signatureValid,
             receivedAt: new Date(),
             summary: 'Replayed after a failed processing attempt',
-            ...(input.payload !== undefined ? { payload: input.payload as Prisma.InputJsonValue } : {}),
+            ...(input.payload !== undefined
+              ? { payload: sanitizeProviderPayload(input.payload, { maxBytes: 64_000 }).payload as Prisma.InputJsonValue }
+              : {}),
           },
         });
         return { row, created: true };
@@ -251,7 +259,9 @@ export class PaymentWebhooksService {
           signatureValid: input.signatureValid,
           outcome: input.event?.outcome ?? null,
           summary: input.summary.slice(0, 500),
-          ...(input.payload !== undefined ? { payload: input.payload as Prisma.InputJsonValue } : {}),
+          ...(input.payload !== undefined
+            ? { payload: sanitizeProviderPayload(input.payload, { maxBytes: 64_000 }).payload as Prisma.InputJsonValue }
+            : {}),
         },
       });
       return { row, created: true };

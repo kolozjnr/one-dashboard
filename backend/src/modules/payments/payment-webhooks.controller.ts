@@ -1,5 +1,5 @@
 import { BadRequestException, Controller, Headers, HttpCode, HttpStatus, Param, Post, Req } from '@nestjs/common';
-import { SkipThrottle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Public } from '../auth/public.decorator';
@@ -11,7 +11,7 @@ type RawBodyRequest = Request & { rawBody?: Buffer };
 /**
  * Inbound gateway callbacks. These routes are public (no session cookie exists for a
  * gateway) and instead rely on: raw-body signature verification, idempotency keys, and
- * throttling that is deliberately separate from the browser rate limit.
+ * a separate, higher provider-delivery rate limit.
  */
 @ApiTags('payments')
 @Controller('payments/webhooks')
@@ -20,7 +20,7 @@ export class PaymentWebhooksController {
 
   @Public()
   @SkipCsrf()
-  @SkipThrottle()
+  @Throttle({ default: { limit: 300, ttl: 60_000 } })
   @Post(':provider')
   @HttpCode(HttpStatus.OK)
   receive(

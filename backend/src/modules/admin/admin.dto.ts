@@ -1,7 +1,15 @@
 import { Type } from 'class-transformer';
-import { SubscriptionStatus, UserStatus } from '@prisma/client';
-import { IsArray, IsBoolean, IsDefined, IsEnum, IsObject, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import { SubscriptionStatus, UserStatus, WorkspaceStatus } from '@prisma/client';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDefined, IsEnum, IsObject, IsOptional, IsString, IsUUID, MaxLength, MinLength, ValidateNested } from 'class-validator';
 import { PageQueryDto } from '../billing/billing.dto';
+
+export class ListActivityLogsDto extends PageQueryDto {
+  @IsOptional() @IsString() @MaxLength(120) q?: string;
+  @IsOptional() @IsString() @MaxLength(120) action?: string;
+  @IsOptional() @IsUUID() actorId?: string;
+  @IsOptional() @IsString() @MaxLength(64) requestId?: string;
+  @IsOptional() @IsString() @MaxLength(64) ipAddress?: string;
+}
 
 export class ListUsersDto extends PageQueryDto {
   @IsOptional() @IsString() @MaxLength(120) q?: string;
@@ -21,10 +29,28 @@ export class ListSubscribersDto extends PageQueryDto {
   @IsOptional() @IsString() @MaxLength(120) q?: string;
   @IsOptional() @IsString() @MaxLength(80) planKey?: string;
   @IsOptional() @IsEnum(SubscriptionStatus) status?: SubscriptionStatus;
+  @IsOptional() @IsEnum(WorkspaceStatus) workspaceStatus?: WorkspaceStatus;
 }
 
 export class UpdateSubscriberDto {
   @IsString() @MinLength(2) @MaxLength(160) name!: string;
+}
+
+export class UpdateSubscriberStatusDto {
+  @IsEnum(WorkspaceStatus) status!: WorkspaceStatus;
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+export class DeleteUserDto {
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+export class SetAccountTypesDto {
+  @IsArray() @ArrayMinSize(0) @ArrayMaxSize(40) @IsString({ each: true }) @MaxLength(80, { each: true }) accountTypes!: string[];
+}
+
+export class SetProviderMetricsDto {
+  @IsArray() @ArrayMinSize(0) @ArrayMaxSize(500) @IsString({ each: true }) @MaxLength(80, { each: true }) metrics!: string[];
 }
 
 export class CreateProviderDto {

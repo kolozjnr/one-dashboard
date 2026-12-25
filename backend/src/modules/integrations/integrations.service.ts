@@ -1293,6 +1293,15 @@ export class IntegrationsService {
       orderBy: { createdAt: 'asc' },
     });
     const latest = await this.latestJobsFor(workspaceId, rows.map((row) => row.id));
+    await Promise.all(rows.map(async (row) => {
+      if (!this.vault.needsRotation(row.credentialsCiphertext)) return;
+      const credentials = this.vault.open(row.credentialsCiphertext);
+      if (Object.keys(credentials).length === 0) return;
+      await this.prisma.connectedAccount.updateMany({
+        where: { id: row.id, workspaceId, credentialsCiphertext: row.credentialsCiphertext },
+        data: { credentialsCiphertext: this.vault.seal(credentials) },
+      }).catch(() => undefined);
+    }));
     return rows.map((row) =>
       this.summaryFromRow(row, this.vault.open(row.credentialsCiphertext), this.syncStateFor(row, latest.get(row.id))),
     );

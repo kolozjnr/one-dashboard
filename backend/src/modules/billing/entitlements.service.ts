@@ -1,6 +1,7 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import type { Prisma, SubscriptionPlan, SubscriptionStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { ENTITLED_STATUSES, FREE_PLAN_KEY, FREE_TIER_LIMITS, USAGE_KEYS, usageLimitFor, type UsageKey } from './entitlements.constants';
 import { monthStart } from './billing.util';
 
@@ -51,7 +52,10 @@ type Db = Prisma.TransactionClient | PrismaService;
 // duplicate these checks; they call the can*/assert* methods here instead.
 @Injectable()
 export class EntitlementsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly settings?: PlatformSettingsService,
+  ) {}
 
   private db(client?: Prisma.TransactionClient): Db {
     return client ?? this.prisma;
@@ -70,8 +74,11 @@ export class EntitlementsService {
       orderBy: { createdAt: 'desc' },
     });
     if (subscription) return this.fromPlan(subscription.plan, subscription.status);
-    const free = await db.subscriptionPlan.findUnique({ where: { key: FREE_PLAN_KEY }, include: { features: true } });
-    if (free) return this.fromPlan(free, 'NONE');
+    const freePlanEnabled = this.settings ? (await this.settings.getSystemSettings()).freePlanEnabled : true;
+    if (freePlanEnabled) {
+      const free = await db.subscriptionPlan.findUnique({ where: { key: FREE_PLAN_KEY }, include: { features: true } });
+      if (free) return this.fromPlan(free, 'NONE');
+    }
     return { status: 'NONE', plan: null, limits: { ...FREE_TIER_LIMITS }, features: [] };
   }
 

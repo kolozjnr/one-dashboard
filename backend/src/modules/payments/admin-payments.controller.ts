@@ -1,9 +1,9 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireAdminPermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
-import { ActivateSubscriptionDto, ConfigureGatewayDto, RefundPaymentDto } from './payments.dto';
+import { ActivateSubscriptionDto, ConfigureGatewayDto, PaymentDetailsQueryDto, RefundPaymentDto } from './payments.dto';
 import { PaymentGatewaysService } from './payment-gateways.service';
 import { PaymentsService } from './payments.service';
 
@@ -51,6 +51,12 @@ export class AdminPaymentsController {
   @RequireAdminPermission('admin.payments.manage')
   verifyPayment(@Req() req: AuthenticatedRequest, @Param('paymentId') paymentId: string) {
     return this.payments.adminVerify(req.user, paymentId);
+  }
+
+  @Get('payments/:paymentId')
+  @RequireAdminPermission('admin.payments.view')
+  paymentDetails(@Req() req: AuthenticatedRequest, @Param('paymentId', ParseUUIDPipe) paymentId: string, @Query() query: PaymentDetailsQueryDto) {
+    return this.payments.adminDetails(req.user, paymentId, query);
   }
 
   @Post('payments/:paymentId/refund')

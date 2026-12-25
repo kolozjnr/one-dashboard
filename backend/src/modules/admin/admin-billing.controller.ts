@@ -62,7 +62,7 @@ export class AdminBillingController {
   extend(@Req() req: AuthenticatedRequest, @Param('subscriptionId', ParseUUIDPipe) subscriptionId: string, @Body() input: ExtendSubscriptionDto) { return this.subscriptions.adminExtend(req.user, subscriptionId, input.days); }
 
   @Get('payments') @RequireAdminPermission('admin.payments.view')
-  listPayments(@Query() query: ListPaymentsDto) { return this.subscriptions.adminListPayments(query); }
+  listPayments(@Req() req: AuthenticatedRequest, @Query() query: ListPaymentsDto) { return this.subscriptions.adminListPayments(req.user, query); }
 
   @Post('payments') @RequireAdminPermission('admin.payments.manage')
   recordPayment(@Req() req: AuthenticatedRequest, @Body() input: RecordPaymentDto) { return this.subscriptions.adminRecordPayment(req.user, input); }

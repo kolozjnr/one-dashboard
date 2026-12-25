@@ -63,7 +63,7 @@ Workspace-owned rows store `workspaceId` and have a foreign key to `Workspace`. 
 
 Application queries must still authorize the authenticated user for the requested workspace and include `workspaceId` in every record lookup. `TenantAccessService` provides permission checks and where-clause helpers; it must receive the user identity from a trusted authentication guard, never from a caller-supplied user ID. `AccessTokenGuard` and `PermissionsGuard` are registered globally: every protected route is checked server-side against database membership, role grants, and plan entitlements before a handler runs.
 
-Global catalog/settings records (permissions, plans, providers, metrics, system settings, announcements) are platform scoped. `BrandSettings` and `FeatureFlag` may be global or workspace-specific. Tokens and provider credentials must be hashed or encrypted before persistence; `Invitation.tokenHash`, `ConnectedAccount.credentialsCiphertext`, and `PaymentGateway.credentialsCiphertext` (AES-256-GCM, key from `PAYMENT_ENCRYPTION_KEY`) are storage fields, not permission to store raw secrets.
+Global catalog/settings records (permissions, plans, providers, metrics, system settings, announcements) are platform scoped. `BrandSettings` and `FeatureFlag` may be global or workspace-specific. Tokens and provider credentials must be hashed or encrypted before persistence; `Invitation.tokenHash`, `ConnectedAccount.credentialsCiphertext`, and `PaymentGateway.credentialsCiphertext` use versioned AES-256-GCM envelopes. Key material belongs in deployment secrets, outside PostgreSQL. Keep old key versions configured during rotation; reads re-encrypt records under the active version with compare-and-set updates.
 
 ## Retention and deletion
 

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { BillingInterval, Payment, PlanFeature, Subscription, SubscriptionPlan, SubscriptionStatus } from '@prisma/client';
+import type { BillingInterval, Coupon, Payment, PlanFeature, Subscription, SubscriptionPlan, SubscriptionStatus } from '@prisma/client';
 import type { PlanLimits } from './entitlements.service';
 
 // Globally unique, provider-independent transaction reference. Minted server-side,
@@ -13,6 +13,13 @@ export function newPaymentReference(): string {
 // present; otherwise a yearly cycle is twelve monthly charges.
 export function expectedChargeAmount(plan: Pick<SubscriptionPlan, 'amount' | 'annualAmount'>, interval: BillingInterval): number {
   return interval === 'YEARLY' ? Number(plan.annualAmount ?? Number(plan.amount) * 12) : Number(plan.amount);
+}
+
+// Monthly-normalized value of one billing interval. Annual plans are divided by twelve so
+// MRR and ARR always describe the same recurring book, regardless of how it is billed.
+export function monthlyRecurringAmount(plan: Pick<SubscriptionPlan, 'amount' | 'annualAmount'>, interval: BillingInterval): number {
+  const charge = expectedChargeAmount(plan, interval);
+  return interval === 'YEARLY' ? charge / 12 : charge;
 }
 
 export function monthStart(date: Date): Date {
@@ -133,6 +140,26 @@ export function serializePayment(payment: Payment) {
     paidAt: payment.paidAt,
     refundedAt: payment.refundedAt,
     createdAt: payment.createdAt,
+  };
+}
+
+export function serializeCoupon(coupon: Coupon) {
+  return {
+    id: coupon.id,
+    code: coupon.code,
+    type: coupon.type,
+    percentOff: coupon.percentOff === null ? null : Number(coupon.percentOff),
+    amountOff: coupon.amountOff === null ? null : Number(coupon.amountOff),
+    currency: coupon.currency,
+    maxRedemptions: coupon.maxRedemptions,
+    redemptionCount: coupon.redemptionCount,
+    remainingRedemptions: coupon.maxRedemptions === null ? null : Math.max(coupon.maxRedemptions - coupon.redemptionCount, 0),
+    startsAt: coupon.startsAt,
+    expiresAt: coupon.expiresAt,
+    isActive: coupon.isActive,
+    expired: coupon.expiresAt !== null && coupon.expiresAt.getTime() <= Date.now(),
+    createdAt: coupon.createdAt,
+    updatedAt: coupon.updatedAt,
   };
 }
 

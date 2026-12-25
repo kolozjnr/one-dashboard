@@ -23,6 +23,13 @@ enum MembershipStatus {
   REMOVED
 }
 
+// Platform-level subscriber (workspace) status. A SUSPENDED workspace keeps every row
+// (billing history, analytics, audit trail) but loses subscriber access until reactivated.
+enum WorkspaceStatus {
+  ACTIVE
+  SUSPENDED
+}
+
 enum InvitationStatus {
   PENDING
   ACCEPTED
@@ -198,6 +205,20 @@ enum AnnouncementStatus {
   ARCHIVED
 }
 
+enum AnnouncementType {
+  INFORMATION
+  MAINTENANCE
+  UPDATE
+  WARNING
+}
+
+enum AnnouncementAudience {
+  ALL_USERS
+  SUBSCRIBERS
+  PLAN
+  WORKSPACE
+}
+
 model User {
   id                   String                @id @default(uuid()) @db.Uuid
   email                String                @unique @db.VarChar(320)
@@ -217,6 +238,7 @@ model User {
   authTokens           AuthToken[]
   notifications        Notification[]
   notificationPreferences NotificationPreference[]
+  announcementDeliveries AnnouncementDelivery[]
   sentInvitations      Invitation[]          @relation("InvitationSender")
   acceptedInvitations  Invitation[]          @relation("InvitationAccepter")
   auditLogs            AuditLog[]            @relation("AuditActor")
@@ -274,6 +296,7 @@ model Workspace {
   name                      String                    @db.VarChar(160)
   slug                      String                    @unique @db.VarChar(100)
   ownerId                   String                    @db.Uuid
+  status                    WorkspaceStatus           @default(ACTIVE)
   createdAt                 DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt                 DateTime                  @updatedAt @db.Timestamptz(3)
   deletedAt                 DateTime?                 @db.Timestamptz(3)
@@ -299,12 +322,14 @@ model Workspace {
   supportMessages           SupportMessage[]
   auditLogs                 AuditLog[]
   featureFlags              FeatureFlag[]
+  announcements             Announcement[]
   websites                  Website[]
   reports                   Report[]
   usageCounters             UsageCounter[]
   brandSettings             BrandSettings?
 
   @@index([ownerId, deletedAt])
+  @@index([status, deletedAt])
   @@index([createdAt])
 }
 
@@ -1159,6 +1184,8 @@ model AuditLog {
   targetType  String     @db.VarChar(100)
   targetId    String?    @db.VarChar(180)
   metadata    Json?
+  requestId   String?    @db.VarChar(64)
+  ipAddress   String?    @db.VarChar(64)
   createdAt   DateTime   @default(now()) @db.Timestamptz(3)
   workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   actor       User?      @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
@@ -1166,6 +1193,7 @@ model AuditLog {
   @@index([workspaceId, createdAt])
   @@index([actorId, createdAt])
   @@index([targetType, targetId])
+  @@index([requestId])
 }
 
 model AdminRole {
@@ -1200,16 +1228,25 @@ model AdminMembership {
 }
 
 model BrandSettings {
-  id           String     @id @default(uuid()) @db.Uuid
-  workspaceId  String?    @unique @db.Uuid
-  scopeKey     String     @unique @db.VarChar(140)
-  name         String     @db.VarChar(160)
-  logoUrl      String?
-  primaryColor String?    @db.VarChar(7)
-  settings     Json?
-  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
-  updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
-  workspace    Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id             String     @id @default(uuid()) @db.Uuid
+  workspaceId    String?    @unique @db.Uuid
+  scopeKey       String     @unique @db.VarChar(140)
+  name           String     @db.VarChar(160)
+  logoUrl        String?
+  lightLogoUrl   String?
+  darkLogoUrl    String?
+  faviconUrl     String?
+  description    String?    @db.VarChar(500)
+  primaryColor   String?    @db.VarChar(7)
+  secondaryColor String?    @db.VarChar(7)
+  accentColor    String?    @db.VarChar(7)
+  supportEmail   String?    @db.VarChar(320)
+  publicUrl      String?
+  settings       Json?
+  updatedById    String?    @db.Uuid
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime   @updatedAt @db.Timestamptz(3)
+  workspace      Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 model SystemSetting {
@@ -1219,16 +1256,44 @@ model SystemSetting {
 }
 
 model Announcement {
-  id        String             @id @default(uuid()) @db.Uuid
-  title     String             @db.VarChar(180)
-  body      String
-  status    AnnouncementStatus @default(DRAFT)
-  startsAt  DateTime?          @db.Timestamptz(3)
-  endsAt    DateTime?          @db.Timestamptz(3)
-  createdAt DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime           @updatedAt @db.Timestamptz(3)
+  id          String                 @id @default(uuid()) @db.Uuid
+  title       String                 @db.VarChar(180)
+  body        String
+  type        AnnouncementType       @default(INFORMATION)
+  audience    AnnouncementAudience   @default(ALL_USERS)
+  planKey     String?                @db.VarChar(80)
+  workspaceId String?                @db.Uuid
+  status      AnnouncementStatus     @default(DRAFT)
+  isEnabled   Boolean                @default(true)
+  startsAt    DateTime?              @db.Timestamptz(3)
+  endsAt      DateTime?              @db.Timestamptz(3)
+  createdById String?                @db.Uuid
+  updatedById String?                @db.Uuid
+  createdAt   DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime               @updatedAt @db.Timestamptz(3)
+  workspace   Workspace?             @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  deliveries  AnnouncementDelivery[]
 
   @@index([status, startsAt, endsAt])
+  @@index([audience, planKey, workspaceId])
+  @@index([workspaceId])
+}
+
+/// One row per user an announcement was shown to; delivery is recorded when the
+/// announcement is surfaced to that user. Seen/dismissed timestamps let the admin
+/// UI report how far an announcement reached.
+model AnnouncementDelivery {
+  id             String       @id @default(uuid()) @db.Uuid
+  announcementId String       @db.Uuid
+  userId         String       @db.Uuid
+  deliveredAt    DateTime     @default(now()) @db.Timestamptz(3)
+  seenAt         DateTime?    @db.Timestamptz(3)
+  dismissedAt    DateTime?    @db.Timestamptz(3)
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([announcementId, userId])
+  @@index([userId, dismissedAt])
 }
 
 model FeatureFlag {

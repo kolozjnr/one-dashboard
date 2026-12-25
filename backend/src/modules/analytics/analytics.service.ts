@@ -1,5 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { RedisClientService } from '../../infrastructure/redis/redis-client.service';
 import {
   aggregateEngagementRate,
   aggregateMetric,
@@ -108,9 +110,16 @@ function parseInterval(raw?: string): TimeSeriesInterval {
 
 @Injectable()
 export class AnalyticsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, @Optional() private readonly redis?: RedisClientService) {}
 
   async dashboardOverview(workspaceId: string, query: { since?: string; until?: string; accountIds?: string; platforms?: string }) {
+    const cacheKey = this.dashboardCacheKey(workspaceId, query);
+    if (this.redis) {
+      try {
+        const cached = await this.redis.getJson<Record<string, unknown>>(cacheKey);
+        if (cached) return cached;
+      } catch { /* Cache failure falls through to the tenant-scoped database read. */ }
+    }
     const range = resolveAnalyticsRange(query.since, query.until);
     const duration = range.to.getTime() - range.from.getTime();
     const previous = {
@@ -123,7 +132,7 @@ export class AnalyticsService {
       this.catalog(workspaceId),
       this.prisma.analyticsSnapshot.aggregate({ where: { workspaceId, ...(query.accountIds ? { accountId: { in: parseAccountIds(query.accountIds) } } : {}) }, _max: { collectedAt: true } }),
     ]);
-    return {
+    const result = {
       workspaceId,
       range: current.range,
       generatedAt: new Date().toISOString(),
@@ -133,6 +142,16 @@ export class AnalyticsService {
       partial: Object.values(current.metrics).some((metric) => metric.available && !metric.complete),
       metrics: Object.fromEntries(Object.entries(current.metrics).map(([key, value]) => [key, { ...value, previous: prior.metrics[key]?.value ?? null, changePct: value.value == null || prior.metrics[key]?.value == null || prior.metrics[key].value === 0 ? null : ((value.value - prior.metrics[key].value) / Math.abs(prior.metrics[key].value)) * 100 }])),
     };
+    if (this.redis) {
+      try { await this.redis.setJson(cacheKey, result, 20); } catch { /* Redis is an optimization, never a dashboard dependency. */ }
+    }
+    return result;
+  }
+
+  private dashboardCacheKey(workspaceId: string, query: { since?: string; until?: string; accountIds?: string; platforms?: string }): string {
+    const filters = JSON.stringify({ since: query.since ?? '', until: query.until ?? '', accountIds: query.accountIds ?? '', platforms: query.platforms ?? '' });
+    const digest = createHash('sha256').update(filters).digest('hex').slice(0, 24);
+    return `analytics:dashboard:v1:${workspaceId}:${digest}`;
   }
 
   /** Metric definitions + per-account capabilities for a workspace. */

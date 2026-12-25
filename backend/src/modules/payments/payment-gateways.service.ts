@@ -213,6 +213,12 @@ export class PaymentGatewaysService {
 
   private readSecrets(adapter: PaymentGatewayAdapter, row: PaymentGateway): { credentials: GatewayCredentials; config: GatewayConfig } {
     const credentials = this.vault.open(row.credentialsCiphertext);
+    if (this.vault.needsRotation(row.credentialsCiphertext) && Object.keys(credentials).length > 0) {
+      void this.prisma.paymentGateway.updateMany({
+        where: { id: row.id, credentialsCiphertext: row.credentialsCiphertext },
+        data: { credentialsCiphertext: this.vault.seal(credentials) },
+      }).catch(() => undefined);
+    }
     const storedConfig = (row.config as Record<string, string> | null) ?? {};
     return { credentials, config: { ...adapter.defaultConfig, ...storedConfig } };
   }

@@ -41,11 +41,15 @@ export class AdminCreateSubscriptionDto {
 export class ListSubscriptionsDto extends PageQueryDto {
   @IsOptional() @IsEnum(SubscriptionStatus) status?: SubscriptionStatus;
   @IsOptional() @IsString() workspaceId?: string;
+  @IsOptional() @IsString() @MaxLength(120) q?: string;
 }
 
 export class ListPaymentsDto extends PageQueryDto {
   @IsOptional() @IsEnum(PaymentStatus) status?: PaymentStatus;
   @IsOptional() @IsString() workspaceId?: string;
+  /** Free-text search over reference, provider reference, customer email and workspace name. */
+  @IsOptional() @IsString() @MaxLength(120) q?: string;
+  @IsOptional() @IsString() @MaxLength(40) provider?: string;
 }
 
 export class RecordPaymentDto {

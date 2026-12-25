@@ -4,7 +4,7 @@ import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireAdminPermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { AdminService } from './admin.service';
-import { GrantRoleDto, ListSubscribersDto, ListUsersDto, UpdateSubscriberDto, UpdateUserDto } from './admin.dto';
+import { DeleteUserDto, GrantRoleDto, ListSubscribersDto, ListUsersDto, UpdateSubscriberDto, UpdateSubscriberStatusDto, UpdateUserDto } from './admin.dto';
 
 // Platform user, platform role and subscriber administration. Every route carries
 // RequireAdminPermission metadata enforced by the global PermissionsGuard; workspace
@@ -30,6 +30,14 @@ export class AdminUsersController {
   @Post('users/:userId/reactivate') @RequireAdminPermission('admin.users.manage')
   reactivateUser(@Req() req: AuthenticatedRequest, @Param('userId', ParseUUIDPipe) userId: string) { return this.admin.reactivateUser(req.user, userId); }
 
+  // Retention-policy deletion anonymizes the account in place; financial and audit rows
+  // stay linked. Requires the dedicated `admin.users.delete` permission.
+  @Delete('users/:userId') @RequireAdminPermission('admin.users.delete')
+  deleteUser(@Req() req: AuthenticatedRequest, @Param('userId', ParseUUIDPipe) userId: string, @Query() query: DeleteUserDto) { return this.admin.anonymizeUser(req.user, userId, query.reason); }
+
+  @Get('admins') @RequireAdminPermission('admin.users.view')
+  listAdmins(@Req() req: AuthenticatedRequest) { return this.admin.listAdmins(req.user); }
+
   @Get('roles') @RequireAdminPermission('admin.users.view')
   listRoles() { return this.admin.listRoles(); }
 
@@ -43,10 +51,13 @@ export class AdminUsersController {
   listSubscribers(@Query() query: ListSubscribersDto) { return this.admin.listSubscribers(query); }
 
   @Get('subscribers/:workspaceId') @RequireAdminPermission('admin.subscribers.view')
-  getSubscriber(@Param('workspaceId', ParseUUIDPipe) workspaceId: string) { return this.admin.getSubscriber(workspaceId); }
+  getSubscriber(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string) { return this.admin.getSubscriber(req.user, workspaceId); }
 
   @Patch('subscribers/:workspaceId') @RequireAdminPermission('admin.subscribers.manage')
   updateSubscriber(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Body() input: UpdateSubscriberDto) { return this.admin.updateSubscriber(req.user, workspaceId, input); }
+
+  @Patch('subscribers/:workspaceId/status') @RequireAdminPermission('admin.subscribers.manage')
+  updateSubscriberStatus(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Body() input: UpdateSubscriberStatusDto) { return this.admin.updateSubscriberStatus(req.user, workspaceId, input); }
 
   @Delete('subscribers/:workspaceId') @RequireAdminPermission('admin.subscribers.manage')
   deleteSubscriber(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string) { return this.admin.deleteSubscriber(req.user, workspaceId); }

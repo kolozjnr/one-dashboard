@@ -111,9 +111,20 @@ export class SubscriptionsService {
   // ---- Admin scope ----------------------------------------------------------------
 
   async adminList(query: ListSubscriptionsDto) {
+    const q = query.q?.trim();
     const where: Prisma.SubscriptionWhereInput = {
       ...(query.status ? { status: query.status } : {}),
       ...(query.workspaceId ? { workspaceId: query.workspaceId } : {}),
+      ...(q
+        ? {
+            OR: [
+              { workspace: { name: { contains: q, mode: 'insensitive' } } },
+              { workspace: { owner: { email: { contains: q, mode: 'insensitive' } } } },
+              { plan: { name: { contains: q, mode: 'insensitive' } } },
+              { plan: { key: { contains: q, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
     };
     const skip = (query.page - 1) * query.limit;
     const [rows, total] = await Promise.all([
@@ -188,6 +199,7 @@ export class SubscriptionsService {
 
   async adminExtend(actor: AuthenticatedRequest['user'], subscriptionId: string, days: number) {
     await this.access.requireAdminPermission(actor!, 'admin.subscriptions.manage');
+    if (!Number.isInteger(days) || days < 1 || days > 365) throw new BadRequestException('Extension days must be a whole number between 1 and 365');
     const sub = await this.platformSubscription(subscriptionId);
     this.requireStatus(sub, [...ENTITLED, 'SUSPENDED'], 'Subscription cannot be extended');
     const base = sub.currentPeriodEnd && sub.currentPeriodEnd > new Date() ? sub.currentPeriodEnd : new Date();
@@ -282,18 +294,31 @@ export class SubscriptionsService {
 
   // ---- Payments (admin) -----------------------------------------------------------
 
-  async adminListPayments(query: ListPaymentsDto) {
+  async adminListPayments(actor: AuthenticatedRequest['user'], query: ListPaymentsDto) {
+    await this.access.requireAdminPermission(actor!, 'admin.payments.view');
+    const q = query.q?.trim();
     const where: Prisma.PaymentWhereInput = {
       ...(query.status ? { status: query.status } : {}),
       ...(query.workspaceId ? { workspaceId: query.workspaceId } : {}),
+      ...(query.provider ? { provider: query.provider } : {}),
+      ...(q
+        ? {
+            OR: [
+              { reference: { contains: q, mode: 'insensitive' } },
+              { providerReference: { contains: q, mode: 'insensitive' } },
+              { customerEmail: { contains: q, mode: 'insensitive' } },
+              { workspace: { name: { contains: q, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
     };
     const skip = (query.page - 1) * query.limit;
     const [rows, total] = await Promise.all([
-      this.prisma.payment.findMany({ where, include: { workspace: { select: { name: true } }, subscription: { include: { plan: true } } }, orderBy: { createdAt: 'desc' }, skip, take: query.limit }),
+      this.prisma.payment.findMany({ where, include: { workspace: { select: { name: true, slug: true } }, subscription: { include: { plan: true } } }, orderBy: { createdAt: 'desc' }, skip, take: query.limit }),
       this.prisma.payment.count({ where }),
     ]);
     return {
-      items: rows.map((row) => ({ ...serializePayment(row), workspaceName: row.workspace.name, planKey: row.subscription.plan.key, planName: row.subscription.plan.name })),
+      items: rows.map((row) => ({ ...serializePayment(row), workspaceName: row.workspace.name, workspaceSlug: row.workspace.slug, planKey: row.subscription.plan.key, planName: row.subscription.plan.name })),
       total,
       page: query.page,
       limit: query.limit,

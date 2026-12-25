@@ -18,9 +18,10 @@ export class TenantAccessService {
   async requireWorkspacePermissions(actor: AuthenticatedActor, workspaceId: string, permissionKeys: string[]): Promise<WorkspaceMembership> {
     const membership = await this.prisma.workspaceMembership.findUnique({
       where: { workspaceId_userId: { workspaceId, userId: actor.userId } },
-      include: { workspace: { select: { ownerId: true } }, roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
+      include: { workspace: { select: { ownerId: true, status: true } }, roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
     });
     if (!membership || membership.status !== 'ACTIVE') throw new ForbiddenException('Workspace permission required');
+    if (membership.workspace.status !== 'ACTIVE') throw new ForbiddenException('This workspace is suspended');
     const permissions = new Set(membership.roles.flatMap((mr) => mr.role.permissions.map((rp) => rp.permission.key)));
     const isOwner = membership.workspace.ownerId === actor.userId;
     const allowed = permissionKeys.every((key) => permissions.has(key) || (isOwner && key === 'workspace.transfer_ownership'));
@@ -54,9 +55,10 @@ export class TenantAccessService {
   async assertCanGrantPermissions(actor: AuthenticatedActor, workspaceId: string, permissionKeys: string[]): Promise<void> {
     const membership = await this.prisma.workspaceMembership.findUnique({
       where: { workspaceId_userId: { workspaceId, userId: actor.userId } },
-      include: { workspace: { select: { ownerId: true } }, roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
+      include: { workspace: { select: { ownerId: true, status: true } }, roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
     });
     if (membership?.status !== 'ACTIVE') throw new ForbiddenException('Active workspace membership required');
+    if (membership.workspace.status !== 'ACTIVE') throw new ForbiddenException('This workspace is suspended');
     const held = new Set(membership.roles.flatMap((mr) => mr.role.permissions.map((rp) => rp.permission.key)));
     const isOwner = membership.workspace.ownerId === actor.userId;
     for (const key of [...new Set(permissionKeys)]) {
@@ -70,9 +72,10 @@ export class TenantAccessService {
   async workspacePermissions(actor: AuthenticatedActor, workspaceId: string): Promise<Set<string>> {
     const membership = await this.prisma.workspaceMembership.findUnique({
       where: { workspaceId_userId: { workspaceId, userId: actor.userId } },
-      include: { roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
+      include: { workspace: { select: { status: true } }, roles: { include: { role: { include: { permissions: { include: { permission: { select: { key: true } } } } } } } } },
     });
     if (membership?.status !== 'ACTIVE') throw new ForbiddenException('Active workspace membership required');
+    if (membership.workspace.status !== 'ACTIVE') throw new ForbiddenException('This workspace is suspended');
     return new Set(membership.roles.flatMap((mr) => mr.role.permissions.map((rp) => rp.permission.key)));
   }
 

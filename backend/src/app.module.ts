@@ -8,6 +8,8 @@ import { HealthModule } from './health/health.module';
 import { CommonModule } from './common/common.module';
 import { RequestLoggingMiddleware } from './common/middleware/request-logging.middleware';
 import { RedisModule } from './infrastructure/redis/redis.module';
+import { RedisClientService } from './infrastructure/redis/redis-client.service';
+import { RedisThrottlerStorage } from './infrastructure/redis/redis-throttler.storage';
 import { PermissionsModule } from './modules/permissions/permissions.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -22,6 +24,8 @@ import { WebsitesModule } from './modules/websites/websites.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { SupportModule } from './modules/support/support.module';
+import { PlatformCoreModule } from './modules/platform/platform-core.module';
+import { PlatformModule } from './modules/platform/platform.module';
 
 function productionOAuthRedirectUri() {
   return Joi.string()
@@ -96,6 +100,9 @@ function productionOAuthRedirectUri() {
         // Reports are written outside the public web root. The default is
         // backend/storage/reports; mount a persistent volume in production.
         REPORT_STORAGE_DIR: Joi.string().allow('').optional(),
+        // Uploaded brand assets (logos, favicon) live outside the public web root under
+        // this private directory; default backend/storage/assets.
+        PLATFORM_ASSET_STORAGE_DIR: Joi.string().allow('').optional(),
         REPORT_RETENTION_DAYS: Joi.number().integer().min(1).max(365).default(30),
         JWT_SECRET: Joi.string().min(32).required(),
         AUTH_ACCESS_TTL_SECONDS: Joi.number().integer().min(60).default(300),
@@ -134,9 +141,17 @@ function productionOAuthRedirectUri() {
         CORS_ORIGIN: Joi.string().required(),
         DATABASE_URL: Joi.string().uri({ scheme: ['postgres', 'postgresql'] }).required(),
         REDIS_URL: Joi.string().uri({ scheme: ['redis', 'rediss'] }).required(),
-        // Optional: encrypts gateway secrets at rest. When absent the key is derived
-        // from JWT_SECRET (see SecretVaultService), so credentials are never plaintext.
-        PAYMENT_ENCRYPTION_KEY: Joi.string().min(16).optional(),
+        PRISMA_SLOW_QUERY_THRESHOLD_MS: Joi.number().integer().min(50).max(60_000).optional(),
+        // Dedicated versioned vault keys are held in deployment secrets, outside PostgreSQL.
+        // Legacy fields remain accepted while v1 ciphertext is being rotated.
+        PAYMENT_ENCRYPTION_KEY: Joi.string().min(16).allow('').optional(),
+        PAYMENT_ENCRYPTION_KEY_V1: Joi.string().min(16).allow('').optional(),
+        PAYMENT_ENCRYPTION_KEY_V2: Joi.string().min(16).allow('').optional(),
+        PAYMENT_ENCRYPTION_ACTIVE_VERSION: Joi.string().valid('v1', 'v2').optional(),
+        INTEGRATIONS_ENCRYPTION_KEY: Joi.string().min(16).allow('').optional(),
+        INTEGRATIONS_ENCRYPTION_KEY_V1: Joi.string().min(16).allow('').optional(),
+        INTEGRATIONS_ENCRYPTION_KEY_V2: Joi.string().min(16).allow('').optional(),
+        INTEGRATIONS_ENCRYPTION_ACTIVE_VERSION: Joi.string().valid('v1', 'v2').optional(),
         // Meta OAuth integrations (all optional; endpoints report NOT_CONFIGURED
         // until the flow you want is set up. Empty strings are treated as unset —
         // see backend/docs/meta-integrations.md).
@@ -174,9 +189,6 @@ function productionOAuthRedirectUri() {
         X_BEARER_TOKEN: Joi.string().allow('').optional(),
         X_OAUTH1_ACCESS_TOKEN: Joi.string().allow('').optional(),
         X_OAUTH1_ACCESS_SECRET: Joi.string().allow('').optional(),
-        // Optional: separate AES-256-GCM key for OAuth tokens at rest
-        // (falls back to PAYMENT_ENCRYPTION_KEY, then JWT_SECRET derivation).
-        INTEGRATIONS_ENCRYPTION_KEY: Joi.string().min(16).allow('').optional(),
       }),
       validationOptions: {
         allowUnknown: true,
@@ -212,14 +224,23 @@ function productionOAuthRedirectUri() {
         };
       },
     }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisClientService],
+      useFactory: (redis: RedisClientService) => ({
+        throttlers: [{ ttl: 60_000, limit: 100 }],
+        storage: new RedisThrottlerStorage(redis),
+      }),
+    }),
     DatabaseModule,
     RedisModule,
     CommonModule,
+    PlatformCoreModule,
     PermissionsModule,
     AuditModule,
     NotificationsModule,
     SupportModule,
+    PlatformModule,
     AuthModule,
     BillingModule,
     PaymentsModule,

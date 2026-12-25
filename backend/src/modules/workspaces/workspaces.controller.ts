@@ -1,18 +1,21 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireWorkspacePermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { ChangeRoleDto, CreateInvitationDto, CreateRoleDto, UpdateWorkspaceDto } from './workspace.dto';
 import { WorkspacesService } from './workspaces.service';
+import { WorkspaceListItemResponseDto, WorkspaceOverviewResponseDto } from './workspace-response.dto';
 
+@ApiTags('workspaces')
 @Controller()
 @UseGuards(PermissionsGuard)
 export class WorkspacesController {
   constructor(private readonly workspaces: WorkspacesService) {}
 
-  @Get('workspaces') list(@Req() req: AuthenticatedRequest) { return this.workspaces.list(req.user!.userId); }
+  @Get('workspaces') @ApiOkResponse({ type: WorkspaceListItemResponseDto, isArray: true }) list(@Req() req: AuthenticatedRequest) { return this.workspaces.list(req.user!.userId); }
   @Post('invitations/:token/accept') accept(@Req() req: AuthenticatedRequest, @Param('token') token: string) { return this.workspaces.accept(req.user, token); }
-  @Get('workspaces/:workspaceId') @RequireWorkspacePermission('workspace.view') overview(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) id: string) { return this.workspaces.overview(req.user, id); }
+  @Get('workspaces/:workspaceId') @RequireWorkspacePermission('workspace.view') @ApiOkResponse({ type: WorkspaceOverviewResponseDto }) overview(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) id: string) { return this.workspaces.overview(req.user, id); }
   @Get('workspaces/:workspaceId/usage') @RequireWorkspacePermission('workspace.view') usage(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) id: string) { return this.workspaces.usage(req.user, id); }
   @Get('workspaces/:workspaceId/activity') @RequireWorkspacePermission('workspace.view') activity(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) id: string) { return this.workspaces.activity(req.user, id); }
   @Patch('workspaces/:workspaceId') @RequireWorkspacePermission('workspace.update') update(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) id: string, @Body() dto: UpdateWorkspaceDto) { return this.workspaces.update(req.user, id, dto); }

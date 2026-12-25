@@ -26,7 +26,7 @@ export class WorkspacesService {
 
   async list(userId: string) {
     const rows = await this.prisma.workspaceMembership.findMany({
-      where: { userId, status: 'ACTIVE', workspace: { deletedAt: null } },
+      where: { userId, status: 'ACTIVE', workspace: { deletedAt: null, status: 'ACTIVE' } },
       include: { workspace: { include: { owner: { include: { profile: true } }, subscriptions: { where: { status: { in: ['TRIALING', 'ACTIVE', 'PAST_DUE'] } }, include: { plan: true }, take: 1 } }, }, roles: { include: { role: true } } },
       orderBy: { joinedAt: 'asc' },
     });
@@ -89,8 +89,11 @@ export class WorkspacesService {
 
   async update(actor: AuthenticatedRequest['user'], workspaceId: string, input: UpdateWorkspaceDto) {
     await this.access.requireWorkspacePermission(actor!, workspaceId, 'workspace.update');
-    const workspace = await this.prisma.workspace.update({ where: { id: workspaceId }, data: { name: input.name.trim() }, select: { id: true, name: true } });
-    await this.audit(workspaceId, actor!.userId, 'workspace.updated', 'workspace', workspaceId);
+    const workspace = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.workspace.update({ where: { id: workspaceId }, data: { name: input.name.trim() }, select: { id: true, name: true } });
+      await this.auditService.record({ workspaceId, actorId: actor!.userId, action: 'workspace.updated', targetType: 'workspace', targetId: workspaceId, metadata: { name: row.name } }, tx);
+      return row;
+    });
     return workspace;
   }
 
@@ -114,7 +117,14 @@ export class WorkspacesService {
     const invitation = await this.prisma.$transaction(async (tx) => {
       const created = await tx.invitation.create({ data: { workspaceId, email, displayName: input.displayName?.trim(), message: input.message?.trim(), tokenHash: hash(token), invitedById: actor!.userId, expiresAt }, select: { id: true, email: true, expiresAt: true } });
       await tx.invitationRole.create({ data: { workspaceId, invitationId: created.id, roleId: role.id } });
-      await this.auditService.record({ workspaceId, actorId: actor!.userId, action: 'invitation.created', targetType: 'invitation', targetId: created.id }, tx);
+      await this.auditService.record({
+        workspaceId,
+        actorId: actor!.userId,
+        action: 'invitation.created',
+        targetType: 'invitation',
+        targetId: created.id,
+        metadata: { roleId: role.id, roleName: role.name },
+      }, tx);
       await this.notifications.emit({ event: 'team.invitation', workspaceId, recipients: [{ email, name: input.displayName ?? email.split('@')[0] }], actionUrl: invitationUrl, variables: { inviter_name: inviter?.profile?.displayName ?? inviter?.email ?? '', workspace_name: workspace.name, role_name: role.name, expiry_date: created.expiresAt.toISOString().slice(0, 10) }, dedupeKey: `team.invitation:${created.id}`, tx });
       return created;
     });
@@ -130,6 +140,14 @@ export class WorkspacesService {
     const invitationUrl = appUrl(this.config, '/invitations/accept', { token });
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.invitation.update({ where: { id: old.id }, data: { tokenHash: hash(token), expiresAt }, select: { id: true, email: true, expiresAt: true } });
+      await this.auditService.record({
+        workspaceId,
+        actorId: actor!.userId,
+        action: 'invitation.resent',
+        targetType: 'invitation',
+        targetId: row.id,
+        metadata: { expiresAt: row.expiresAt.toISOString() },
+      }, tx);
       await this.notifications.emit({ event: 'team.invitation', workspaceId, recipients: [{ email: old.email, name: old.displayName ?? old.email.split('@')[0] }], actionUrl: invitationUrl, variables: { inviter_name: actor!.email, workspace_name: old.workspace.name, role_name: old.roles[0]?.role.name ?? 'Member', expiry_date: row.expiresAt.toISOString().slice(0, 10) }, dedupeKey: `team.invitation:${old.id}:${row.expiresAt.toISOString()}`, tx });
       return row;
     });
@@ -138,8 +156,17 @@ export class WorkspacesService {
 
   async revoke(actor: AuthenticatedRequest['user'], workspaceId: string, invitationId: string) {
     await this.access.requireWorkspacePermission(actor!, workspaceId, 'team.invite');
-    const result = await this.prisma.invitation.updateMany({ where: { id: invitationId, workspaceId, status: 'PENDING' }, data: { status: 'REVOKED', tokenHash: `revoked-${randomBytes(40).toString('hex')}` } });
-    if (!result.count) throw new NotFoundException('Pending invitation not found');
+    await this.prisma.$transaction(async (tx) => {
+      const result = await tx.invitation.updateMany({ where: { id: invitationId, workspaceId, status: 'PENDING' }, data: { status: 'REVOKED', tokenHash: `revoked-${randomBytes(40).toString('hex')}` } });
+      if (!result.count) throw new NotFoundException('Pending invitation not found');
+      await this.auditService.record({
+        workspaceId,
+        actorId: actor!.userId,
+        action: 'invitation.revoked',
+        targetType: 'invitation',
+        targetId: invitationId,
+      }, tx);
+    });
     return { revoked: true };
   }
 
@@ -156,7 +183,14 @@ export class WorkspacesService {
       await tx.membershipRole.deleteMany({ where: { workspaceId: invitation.workspaceId, membershipId: membership.id } });
       for (const role of invitation.roles) await tx.membershipRole.create({ data: { workspaceId: invitation.workspaceId, membershipId: membership.id, roleId: role.roleId } });
       await tx.invitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt: new Date(), acceptedById: actor!.userId, tokenHash: `accepted-${randomBytes(40).toString('hex')}` } });
-      await this.auditService.record({ workspaceId: invitation.workspaceId, actorId: actor!.userId, action: 'invitation.accepted', targetType: 'invitation', targetId: invitation.id }, tx);
+      await this.auditService.record({
+        workspaceId: invitation.workspaceId,
+        actorId: actor!.userId,
+        action: 'invitation.accepted',
+        targetType: 'invitation',
+        targetId: invitation.id,
+        metadata: { roleIds: invitation.roles.map((role) => role.roleId) },
+      }, tx);
       const owner = await tx.workspace.findUniqueOrThrow({ where: { id: invitation.workspaceId }, select: { ownerId: true } });
       await this.notifications.emit({ event: 'team.invitation_accepted', workspaceId: invitation.workspaceId, recipients: [{ userId: owner.ownerId }], variables: { member_name: actor!.email }, actionUrl: '/team', dedupeKey: `team.invitation_accepted:${invitation.id}`, tx });
     });
@@ -177,15 +211,16 @@ export class WorkspacesService {
         await tx.membershipRole.deleteMany({ where: { workspaceId, membershipId } });
         await tx.membershipRole.create({ data: { workspaceId, membershipId, roleId: role.id } });
         await this.notifications.emit({ event: 'team.role_changed', workspaceId, recipients: [{ userId: member.userId }], variables: { role_name: role.name }, actionUrl: '/team', dedupeKey: `team.role_changed:${member.id}:${role.id}:${Date.now()}`, tx });
+        await this.auditService.record({ workspaceId, actorId: actor!.userId, action: 'member.role_changed', targetType: 'membership', targetId: member.id, metadata: { roleId: role.id, roleName: role.name } }, tx);
       });
-      await this.audit(workspaceId, actor!.userId, 'member.role_changed', 'membership', member.id, { roleId: role.id, roleName: role.name });
       return { updated: true };
     }
+    const nextStatus = operation === 'suspend' ? 'SUSPENDED' : operation === 'reactivate' ? 'ACTIVE' : 'REMOVED';
     await this.prisma.$transaction(async (tx) => {
-      await tx.workspaceMembership.update({ where: { id: member.id }, data: { status: operation === 'suspend' ? 'SUSPENDED' : operation === 'reactivate' ? 'ACTIVE' : 'REMOVED' } });
+      await tx.workspaceMembership.update({ where: { id: member.id }, data: { status: nextStatus } });
       if (operation === 'remove') await this.notifications.emit({ event: 'team.member_removed', workspaceId, recipients: [{ userId: member.userId }], actionUrl: '/team', dedupeKey: `team.member_removed:${member.id}:${Date.now()}`, tx });
+      await this.auditService.record({ workspaceId, actorId: actor!.userId, action: `member.${operation}`, targetType: 'membership', targetId: member.id, metadata: { status: nextStatus } }, tx);
     });
-    await this.audit(workspaceId, actor!.userId, `member.${operation}`, 'membership', member.id);
     return { updated: true };
   }
 

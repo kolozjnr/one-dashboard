@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
+import { AuditService } from '../../audit/audit.service';
 import { AmazonSesEmailProvider } from './amazon-ses-email.provider';
 import {
   EmailDeliveryError,
@@ -30,6 +31,7 @@ export class EmailProviderRegistry {
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
     smtp: SmtpEmailProvider,
     resend: ResendEmailProvider,
     postmark: PostmarkEmailProvider,
@@ -67,15 +69,16 @@ export class EmailProviderRegistry {
         update: { value },
         create: { key: EMAIL_PROVIDER_SETTING_KEY, value },
       });
-      await tx.auditLog.create({
-        data: {
+      await this.audit.record(
+        {
           actorId,
           action: 'notifications.email_provider_changed',
           targetType: 'system_setting',
           targetId: EMAIL_PROVIDER_SETTING_KEY,
           metadata: { provider: key },
         },
-      });
+        tx,
+      );
     });
     const failed = await this.prisma.notificationOutbox.findMany({
       where: { status: 'FAILED', lastError: { startsWith: 'EMAIL_PROVIDER_' } },

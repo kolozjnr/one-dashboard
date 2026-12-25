@@ -7,10 +7,12 @@ export const SUBSCRIBER_PERMISSIONS = [
 ] as const;
 
 export const ADMIN_PERMISSIONS = [
-  'admin.users.view', 'admin.users.manage', 'admin.users.suspend',
+  'admin.dashboard.view',
+  'admin.users.view', 'admin.users.manage', 'admin.users.suspend', 'admin.users.delete',
   'admin.subscribers.view', 'admin.subscribers.manage',
   'admin.subscriptions.view', 'admin.subscriptions.manage', 'admin.subscriptions.activate',
   'admin.payments.view', 'admin.payments.manage', 'admin.payments.refund',
+  'admin.coupons.view', 'admin.coupons.manage',
   'admin.integrations.view', 'admin.integrations.manage',
   'admin.settings.view', 'admin.settings.manage',
   'admin.support.view', 'admin.support.manage',
@@ -29,8 +31,8 @@ export const SUBSCRIBER_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
 
 export const ADMIN_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
   'super-admin': ADMIN_PERMISSIONS,
-  administrator: ADMIN_PERMISSIONS.filter((permission) => !['admin.users.suspend', 'admin.payments.refund'].includes(permission)),
-  'finance-manager': ['admin.subscribers.view', 'admin.subscriptions.view', 'admin.subscriptions.manage', 'admin.subscriptions.activate', 'admin.payments.view', 'admin.payments.manage', 'admin.payments.refund'],
+  administrator: ADMIN_PERMISSIONS.filter((permission) => !['admin.users.suspend', 'admin.users.delete', 'admin.payments.refund'].includes(permission)),
+  'finance-manager': ['admin.dashboard.view', 'admin.subscribers.view', 'admin.subscriptions.view', 'admin.subscriptions.manage', 'admin.subscriptions.activate', 'admin.payments.view', 'admin.payments.manage', 'admin.payments.refund', 'admin.coupons.view', 'admin.coupons.manage'],
   'support-agent': ['admin.users.view', 'admin.subscribers.view', 'admin.support.view', 'admin.support.manage'],
   'integration-manager': ['admin.integrations.view', 'admin.integrations.manage'],
 };

@@ -210,6 +210,72 @@ export class PaymentsService {
     return this.verifyPayment(payment, actor!.userId);
   }
 
+  /**
+   * Platform-scoped payment detail. Unlike `details()` it is not tied to one workspace;
+   * access comes from `admin.payments.view`. Gateway references are read from stored rows
+   * and, with `?refresh=true`, re-read from the provider without changing state.
+   */
+  async adminDetails(actor: Actor, paymentId: string, query: PaymentDetailsQueryDto) {
+    await this.access.requireAdminPermission(actor!, 'admin.payments.view');
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: { workspace: { select: { id: true, name: true, slug: true } }, subscription: { include: { plan: true } } },
+    });
+    if (!payment) throw new NotFoundException('Payment not found');
+    const [events, refunds] = await Promise.all([
+      this.prisma.paymentEvent.findMany({ where: { paymentId: payment.id }, orderBy: { receivedAt: 'desc' }, take: 25 }),
+      this.prisma.paymentRefund.findMany({ where: { paymentId: payment.id }, orderBy: { createdAt: 'desc' } }),
+    ]);
+    const provider = query.refresh && payment.provider !== MANUAL_PROVIDER ? await this.providerSnapshot(payment) : null;
+    const metadata = payment.metadata as Prisma.JsonObject | null;
+    return {
+      payment: {
+        ...serializePayment(payment),
+        workspaceName: payment.workspace.name,
+        workspaceSlug: payment.workspace.slug,
+        planKey: payment.subscription.plan.key,
+        planName: payment.subscription.plan.name,
+        subscriptionStatus: effectiveStatus(payment.subscription),
+        customerEmail: payment.customerEmail,
+        checkoutUrl: payment.checkoutUrl,
+        metadata: payment.metadata,
+      },
+      gateway: {
+        provider: payment.provider,
+        reference: payment.reference,
+        providerReference: payment.providerReference,
+        providerTransactionId: typeof metadata?.providerTransactionId === 'string' ? metadata.providerTransactionId : null,
+        channel: payment.channel,
+        verifiedAt: payment.verifiedAt,
+        verificationSource: payment.verificationSource,
+      },
+      events: events.map((event) => ({
+        id: event.id,
+        provider: event.provider,
+        type: event.type,
+        status: event.status,
+        outcome: event.outcome,
+        summary: event.summary,
+        signatureValid: event.signatureValid,
+        receivedAt: event.receivedAt,
+        processedAt: event.processedAt,
+      })),
+      refunds: refunds.map((refund) => ({
+        id: refund.id,
+        provider: refund.provider,
+        providerReference: refund.providerReference,
+        amount: Number(refund.amount),
+        currency: refund.currency,
+        status: refund.status,
+        reason: refund.reason,
+        failureReason: refund.failureReason,
+        createdAt: refund.createdAt,
+        completedAt: refund.completedAt,
+      })),
+      provider,
+    };
+  }
+
   async cancel(actor: Actor, workspaceId: string, paymentId: string) {
     await this.access.requireWorkspacePermission(actor!, workspaceId, 'workspace.billing');
     const payment = await this.processing.workspacePayment(workspaceId, paymentId);
@@ -313,6 +379,13 @@ export class PaymentsService {
     }
     const hasEvidence = Boolean(input.evidence);
     const hasReference = Boolean(input.paymentReference && input.paymentReference.trim().length > 0);
+    if (input.confirm !== true) {
+      throw new ConflictException({ code: 'CONFIRMATION_REQUIRED', message: 'Manual activation requires explicit confirmation', details: [] });
+    }
+    const reason = (input.reason ?? '').trim();
+    if (reason.length < 10) {
+      throw new ConflictException({ code: 'REASON_REQUIRED', message: 'Manual activation requires a reason of at least 10 characters', details: [] });
+    }
     if (hasEvidence === hasReference) {
       throw new ConflictException({
         code: 'ACTIVATION_EVIDENCE_REQUIRED',
@@ -345,7 +418,6 @@ export class PaymentsService {
       }
     }
 
-    const reason = input.reason.trim();
     const result = await this.prisma.$transaction(async (tx) => {
       let evidencePayment: Payment;
       if (payment) {

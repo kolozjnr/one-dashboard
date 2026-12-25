@@ -1,6 +1,5 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseFilePipeBuilder, ParseUUIDPipe, Patch, Post, Query, Req, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ParseFilePipeBuilder } from '@nestjs/common';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireAdminPermission, RequireWorkspacePermission } from '../permissions/permissions.decorators';
@@ -10,6 +9,9 @@ import { AdminListSupportTicketsDto, AdminReplySupportTicketDto, CreateSupportTi
 
 const uploadPipe = new ParseFilePipeBuilder().addMaxSizeValidator({ maxSize: 10 * 1024 * 1024 }).build({ fileIsRequired: true });
 
+// Read/write access is enforced per route by PermissionsGuard using the
+// RequireWorkspacePermission / RequireAdminPermission metadata below.
+@UseGuards(PermissionsGuard)
 @Controller()
 export class SupportController {
   constructor(private readonly support: SupportService) {}

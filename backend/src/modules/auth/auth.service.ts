@@ -11,6 +11,7 @@ import * as argon2 from 'argon2';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { appUrl, formatDateTime, truncate } from '../notifications/notification.utils';
 import type { ChangePasswordDto, LoginDto, RegisterDto, ResetPasswordDto } from './auth.dto';
 import type { AuthenticatedRequest } from './access-token.guard';
@@ -40,9 +41,18 @@ export class AuthService {
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     private readonly access: TenantAccessService,
+    private readonly platformSettings: PlatformSettingsService,
   ) {}
 
   async register(input: RegisterDto): Promise<{ message: string }> {
+    const systemSettings = await this.platformSettings.getSystemSettings();
+    if (!systemSettings.registrationEnabled) {
+      throw new ForbiddenException({ code: 'REGISTRATION_DISABLED', message: 'New registrations are currently closed' });
+    }
+    const defaultPlan = await this.prisma.subscriptionPlan.findUnique({
+      where: { key: systemSettings.defaultPlanKey },
+      select: { id: true, amount: true },
+    });
     const email = input.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
     if (existing) return { message: GENERIC_REQUEST_MESSAGE };
@@ -116,10 +126,39 @@ export class AuthService {
         await this.audit.record({
           workspaceId: workspace.id,
           actorId: user.id,
+          action: 'user.registered',
+          targetType: 'user',
+          targetId: user.id,
+          metadata: { registration: 'self_service' },
+        }, tx);
+        await this.audit.record({
+          workspaceId: workspace.id,
+          actorId: user.id,
           action: 'workspace.created',
           targetType: 'workspace',
           targetId: workspace.id,
         }, tx);
+        // Provision the configured default plan when it is a zero-cost plan; paid
+        // plans still require an explicit subscription checkout and payment.
+        if (defaultPlan && Number(defaultPlan.amount) === 0) {
+          const subscription = await tx.subscription.create({
+            data: {
+              workspaceId: workspace.id,
+              planId: defaultPlan.id,
+              status: 'ACTIVE',
+              interval: 'MONTHLY',
+              currentPeriodStart: new Date(),
+            },
+          });
+          await this.audit.record({
+            workspaceId: workspace.id,
+            actorId: user.id,
+            action: 'subscription.created',
+            targetType: 'subscription',
+            targetId: subscription.id,
+            metadata: { plan: systemSettings.defaultPlanKey, interval: 'MONTHLY', status: 'ACTIVE', scope: 'registration' },
+          }, tx);
+        }
         const verificationToken = await tx.authToken.create({
           data: {
             userId: user.id,
@@ -161,18 +200,38 @@ export class AuthService {
     const validPassword = user
       ? await argon2.verify(user.passwordHash, input.password).catch(() => false)
       : false;
-    if (!user || !validPassword) throw new UnauthorizedException('Invalid email or password');
+    if (!user || !validPassword) {
+      await this.audit.record({
+        action: 'auth.login_failed',
+        targetType: 'user',
+        targetId: user?.id ?? null,
+        metadata: { reason: 'invalid_credentials' },
+      });
+      throw new UnauthorizedException('Invalid email or password');
+    }
     if (
       user.status !== UserStatus.ACTIVE ||
       user.deletedAt ||
       user.deletionRequestedAt
     ) {
+      await this.audit.record({
+        action: 'auth.login_failed',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { reason: 'account_unavailable' },
+      });
       throw new UnauthorizedException('Invalid email or password');
     }
     // Unverified emails get their own actionable error (never the generic
     // "invalid credentials" — the password was correct). When verification is
     // disabled via EMAIL_VERIFICATION_REQUIRED=false, this gate is skipped.
     if (!user.emailVerifiedAt && emailVerificationRequired(this.config)) {
+      await this.audit.record({
+        action: 'auth.login_failed',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { reason: 'email_unverified' },
+      });
       throw new UnauthorizedException('Your email address has not been verified yet. Check your inbox for the verification link.');
     }
 
@@ -199,6 +258,13 @@ export class AuthService {
         },
         tx,
       });
+      await this.audit.record({
+        actorId: user.id,
+        action: 'auth.login_succeeded',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { method: 'password', sessionId: created.id },
+      }, tx);
       return created;
     });
     const accessTtlSeconds = this.accessTtlSeconds();
@@ -240,6 +306,13 @@ export class AuthService {
           where: { userId: session.userId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await this.audit.record({
+          actorId: session.userId,
+          action: 'auth.refresh_token_reused',
+          targetType: 'user',
+          targetId: session.userId,
+          metadata: { sessionId: session.id, allSessionsRevoked: true },
+        }, tx);
         return null;
       }
       const rotated = await tx.userSession.updateMany({
@@ -269,14 +342,29 @@ export class AuthService {
         where: { userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      await this.audit.record({
+        actorId: userId,
+        action: 'auth.logged_out',
+        targetType: 'user',
+        targetId: userId,
+        metadata: { scope: 'all_sessions' },
+      });
       return;
     }
     const parsed = this.parseRefreshToken(refreshToken);
     if (!parsed.validFormat || !refreshToken) return;
-    await this.prisma.userSession.updateMany({
+    const result = await this.prisma.userSession.updateMany({
       where: { id: parsed.sessionId, refreshTokenHash: this.hashToken(refreshToken), revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (result.count > 0) {
+      await this.audit.record({
+        action: 'auth.logged_out',
+        targetType: 'session',
+        targetId: parsed.sessionId,
+        metadata: { scope: 'current_session' },
+      });
+    }
   }
 
   async me(userId: string) {
@@ -315,6 +403,12 @@ export class AuthService {
         where: { userId: authToken.userId, purpose: AuthTokenPurpose.EMAIL_VERIFICATION, consumedAt: null },
         data: { consumedAt: new Date() },
       });
+      await this.audit.record({
+        actorId: authToken.userId,
+        action: 'auth.email_verified',
+        targetType: 'user',
+        targetId: authToken.userId,
+      }, tx);
     });
     return { message: 'Email verified. You can now sign in.' };
   }
@@ -333,6 +427,12 @@ export class AuthService {
         const template = await tx.notificationTemplate.findUnique({ where: { eventKey: 'auth.email_verification' } });
         const variables = { user_name: user.profile?.displayName ?? user.email.split('@')[0], workspace_name: '', support_email: this.config.get<string>('SUPPORT_EMAIL') ?? 'support@metrispot.com', app_url: this.config.getOrThrow<string>('APP_BASE_URL'), action_url: verificationUrl, expiry_hours: 24 };
         await tx.notificationOutbox.create({ data: { eventKey: 'auth.email_verification', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].body, variables), payload: { authTokenId: created.id } } });
+        await this.audit.record({
+          action: 'auth.verification_requested',
+          targetType: 'user',
+          targetId: user.id,
+          metadata: { delivery: 'email' },
+        }, tx);
       });
     }
     return { message: GENERIC_REQUEST_MESSAGE };
@@ -352,6 +452,12 @@ export class AuthService {
         const template = await tx.notificationTemplate.findUnique({ where: { eventKey: 'auth.password_reset' } });
         const variables = { user_name: user.profile?.displayName ?? user.email.split('@')[0], workspace_name: '', support_email: this.config.get<string>('SUPPORT_EMAIL') ?? 'support@metrispot.com', app_url: this.config.getOrThrow<string>('APP_BASE_URL'), action_url: resetUrl, expiry_minutes: 60 };
         await tx.notificationOutbox.create({ data: { eventKey: 'auth.password_reset', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.password_reset'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.password_reset'].body, variables), payload: { authTokenId: created.id } } });
+        await this.audit.record({
+          action: 'auth.password_reset_requested',
+          targetType: 'user',
+          targetId: user.id,
+          metadata: { delivery: 'email' },
+        }, tx);
       });
     }
     return { message: GENERIC_REQUEST_MESSAGE };
@@ -382,6 +488,13 @@ export class AuthService {
         where: { userId: authToken.userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      await this.audit.record({
+        actorId: authToken.userId,
+        action: 'auth.password_reset_completed',
+        targetType: 'user',
+        targetId: authToken.userId,
+        metadata: { sessionsRevoked: true },
+      }, tx);
     });
     await this.notifications.kickDelivery();
     return { message: 'Password reset. Sign in with your new password.' };
@@ -396,6 +509,13 @@ export class AuthService {
       this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
       this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
+    await this.audit.record({
+      actorId: userId,
+      action: 'auth.password_changed',
+      targetType: 'user',
+      targetId: userId,
+      metadata: { sessionsRevoked: true },
+    });
     return { message: 'Password updated. Sign in again with your new password.' };
   }
 
@@ -405,18 +525,33 @@ export class AuthService {
       create: { userId, ...update },
       update,
     });
+    await this.audit.record({
+      actorId: userId,
+      action: 'user.profile_updated',
+      targetType: 'user',
+      targetId: userId,
+      metadata: { fields: Object.keys(update) },
+    });
     return { profile };
   }
 
   async requestDeletion(userId: string): Promise<{ message: string }> {
     const now = new Date();
+    const scheduledFor = new Date(now.getTime() + 30 * 86400000);
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id: userId },
-        data: { deletionRequestedAt: now, deletionScheduledFor: new Date(now.getTime() + 30 * 86400000) },
+        data: { deletionRequestedAt: now, deletionScheduledFor: scheduledFor },
       }),
       this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now } }),
     ]);
+    await this.audit.record({
+      actorId: userId,
+      action: 'user.deletion_requested',
+      targetType: 'user',
+      targetId: userId,
+      metadata: { scheduledFor: scheduledFor.toISOString() },
+    });
     return { message: 'Account deletion requested. Your account is scheduled for deletion in 30 days.' };
   }
 
