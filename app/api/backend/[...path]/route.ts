@@ -8,6 +8,7 @@ const forwardedRequestHeaders = ["accept", "content-type", "cookie", "origin", "
 const forwardedResponseHeaders = [
   "cache-control",
   "content-disposition",
+  "content-security-policy",
   "content-type",
   "retry-after",
   "x-content-type-options",

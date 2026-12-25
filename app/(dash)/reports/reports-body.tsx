@@ -21,6 +21,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ApiClientError, apiRequest } from "@/lib/api-client";
+import { LoadingBlock, LoadingLabel, MetrispotLoader } from "@/components/ui/metrispot-loader";
+import { TableSkeleton } from "@/components/ui/skeletons";
 import { formatCompact, formatNumber, formatPercent } from "@/lib/analytics/format";
 import { workspaceService } from "@/lib/workspace/service";
 import { cn } from "@/lib/utils";
@@ -403,11 +405,16 @@ export function ReportsBody() {
   const [name, setName] = useState("");
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [detailState, setDetailState] = useState<ReportDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailRetryKey, setDetailRetryKey] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -423,6 +430,7 @@ export function ReportsBody() {
   const chooseReport = (id: string | null) => {
     setSelectedId(id);
     setDetailLoading(id !== null);
+    setDetailError(null);
     if (id === null) setDetailState(null);
   };
 
@@ -442,16 +450,17 @@ export function ReportsBody() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     (async () => {
       try {
-        await workspaceService.initialize();
+        await workspaceService.initialize(controller.signal);
         const id = workspaceService.getId();
         if (!id) throw new Error("No workspace is available for this account.");
         setWorkspaceId(id);
         const [list, catalogData, siteRows] = await Promise.all([
-          apiRequest<ReportListResponse>(`workspaces/${id}/reports`),
-          apiRequest<ReportCatalog>(`workspaces/${id}/analytics/catalog`),
-          apiRequest<ReportWebsite[]>(`workspaces/${id}/websites`).catch(() => []),
+          apiRequest<ReportListResponse>(`workspaces/${id}/reports`, { signal: controller.signal }),
+          apiRequest<ReportCatalog>(`workspaces/${id}/analytics/catalog`, { signal: controller.signal }),
+          apiRequest<ReportWebsite[]>(`workspaces/${id}/websites`, { signal: controller.signal }).catch(() => []),
         ]);
         if (!active) return;
         setReports(list.reports);
@@ -459,35 +468,42 @@ export function ReportsBody() {
         setUsage(list.usage);
         setCatalog(catalogData);
         setWebsites(siteRows);
+        setLoadError(null);
         if (list.reports[0]) chooseReport(list.reports[0].id);
       } catch (cause) {
-        if (active) setError(errorMessage(cause));
+        if (active) setLoadError(errorMessage(cause));
       } finally {
         if (active) setLoading(false);
       }
     })();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, []);
+  }, [reloadKey]);
 
   useEffect(() => {
     if (!workspaceId || !selectedId) return;
     let active = true;
-    apiRequest<ReportDetail>(`workspaces/${workspaceId}/reports/${selectedId}`)
+    const controller = new AbortController();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDetailLoading(true);
+    setDetailError(null);
+    apiRequest<ReportDetail>(`workspaces/${workspaceId}/reports/${selectedId}`, { signal: controller.signal })
       .then((data) => {
         if (active) setDetailState(data);
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+        if (active) setDetailError(errorMessage(cause));
       })
       .finally(() => {
         if (active) setDetailLoading(false);
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [workspaceId, selectedId]);
+  }, [workspaceId, selectedId, detailRetryKey]);
 
   const pending = reports.some((report) => report.status === "QUEUED" || report.status === "PROCESSING");
 
@@ -504,6 +520,7 @@ export function ReportsBody() {
         if (selectedId && list.reports.some((report) => report.id === selectedId)) {
           const next = await apiRequest<ReportDetail>(`workspaces/${workspaceId}/reports/${selectedId}`);
           setDetailState(next);
+          setDetailError(null);
         }
       } catch {
         // Keep the previous snapshot; the next tick or a manual refresh retries.
@@ -641,6 +658,7 @@ export function ReportsBody() {
   const handleDelete = async (report: ReportSummary) => {
     if (!workspaceId || !canDelete) return;
     if (!window.confirm(`Delete “${report.name}”? The generated file will be removed.`)) return;
+    setDeleting(report.id);
     setError(null);
     try {
       await apiRequest(`workspaces/${workspaceId}/reports/${report.id}`, { method: "DELETE" });
@@ -649,6 +667,8 @@ export function ReportsBody() {
       setMessage(`Deleted ${report.name}.`);
     } catch (cause) {
       setError(errorMessage(cause));
+    } finally {
+      setDeleting(null);
     }
   };
 
@@ -673,16 +693,17 @@ export function ReportsBody() {
             type="button"
             variant="outline"
             disabled={!detail || detail.status !== "COMPLETED" || !canExport || downloading !== null}
+            aria-busy={downloading !== null}
             onClick={() => detail && void handleDownload(detail)}
           >
-            {downloading ? "Downloading…" : "Download selected"}
+            {downloading ? <LoadingLabel>Downloading</LoadingLabel> : "Download selected"}
           </Button>
           <Button
             type="button"
             disabled={!canCreate || submitting || !since || !until}
             onClick={() => void handleGenerate()}
           >
-            {submitting ? "Generating…" : "Generate report"}
+            {submitting ? <LoadingLabel>Generating report</LoadingLabel> : "Generate report"}
           </Button>
         </div>
       </header>
@@ -707,7 +728,7 @@ export function ReportsBody() {
         </div>
       )}
 
-      {!canCreate && !loading && (
+      {!canCreate && !loading && !loadError && (
         <p className="rounded-lg border border-line bg-sunken px-4 py-3 text-sm text-faint">
           Your role can view and download reports but cannot create new ones. Ask a workspace administrator for the
           reports.create permission.
@@ -848,7 +869,28 @@ export function ReportsBody() {
         <SectionHeading title="Previous reports" description="Every report is scoped to this workspace and expires automatically" />
         <div className="overflow-hidden rounded-lg border border-line bg-surface">
           {loading ? (
-            <p className="px-4 py-6 text-sm text-faint">Loading reports…</p>
+            <div className="p-4">
+              <TableSkeleton rows={5} columns={5} />
+            </div>
+          ) : loadError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm text-red-700"
+            >
+              <span>{loadError}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setLoadError(null);
+                  setLoading(true);
+                  setReloadKey((key) => key + 1);
+                }}
+              >
+                Retry
+              </Button>
+            </div>
           ) : reports.length === 0 ? (
             <p className="px-4 py-8 text-center text-sm text-faint">
               No reports yet. Choose a type and generate your first export above.
@@ -882,7 +924,7 @@ export function ReportsBody() {
                       <TableCell>
                         <Badge variant={STATUS_VARIANT[report.status]}>
                           {report.status === "PROCESSING" && (
-                            <span className="mr-1 h-2 w-2 animate-spin rounded-full border border-current border-t-transparent" aria-hidden="true" />
+                            <MetrispotLoader size="sm" decorative className="mr-1 align-middle" />
                           )}
                           {report.status.toLowerCase()}
                         </Badge>
@@ -912,19 +954,22 @@ export function ReportsBody() {
                             size="sm"
                             variant="outline"
                             disabled={!canExport || report.status !== "COMPLETED" || downloading === report.id}
+                            aria-busy={downloading === report.id}
                             onClick={() => void handleDownload(report)}
                           >
-                            {downloading === report.id ? "…" : "Download"}
+                            {downloading === report.id ? <LoadingLabel>Downloading</LoadingLabel> : "Download"}
                           </Button>
                           {canDelete && (
                             <Button
                               type="button"
                               size="sm"
                               variant="ghost"
+                              disabled={deleting === report.id}
+                              aria-busy={deleting === report.id}
                               className="text-red-600 hover:text-red-700 dark:text-red-400"
                               onClick={() => void handleDelete(report)}
                             >
-                              Delete
+                              {deleting === report.id ? <LoadingLabel>Deleting</LoadingLabel> : "Delete"}
                             </Button>
                           )}
                         </div>
@@ -949,14 +994,34 @@ export function ReportsBody() {
         />
         <div className="rounded-lg border border-line bg-surface p-5">
           {detailLoading ? (
-            <p className="py-8 text-center text-sm text-faint">Loading report…</p>
+            <LoadingBlock label="Loading report preview" className="py-12" />
+          ) : detailError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+            >
+              <span>{detailError}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setDetailError(null);
+                  setDetailLoading(true);
+                  setDetailRetryKey((key) => key + 1);
+                }}
+              >
+                Retry
+              </Button>
+            </div>
           ) : !detail ? (
             <p className="py-8 text-center text-sm text-faint">No report selected.</p>
           ) : detail.status === "QUEUED" || detail.status === "PROCESSING" ? (
-            <div className="flex items-center gap-3 py-8 text-sm text-muted">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" aria-hidden="true" />
-              This report is {detail.status.toLowerCase()}. It will appear automatically when the worker finishes.
-            </div>
+            <LoadingBlock label={`Report is ${detail.status.toLowerCase()}`} size="sm" className="py-8">
+              <span className="text-sm text-muted">
+                This report is {detail.status.toLowerCase()}. It will appear automatically when the worker finishes.
+              </span>
+            </LoadingBlock>
           ) : detail.status === "FAILED" ? (
             <div className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300">
               {detail.error ?? "The report failed to generate."}

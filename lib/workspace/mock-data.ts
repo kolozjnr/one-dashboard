@@ -3,15 +3,15 @@ import type { Workspace, WorkspaceRoleDefinition } from "./types";
 export const initialWorkspace: Workspace = {
   id: "workspace-metrispot-studio",
   name: "Metrispot Studio",
-  ownerId: "member-john",
-  ownerName: "John Marvel",
-  ownerEmail: "johnmarvel@gmail.com",
+  ownerId: "member-owner",
+  ownerName: "Workspace owner",
+  ownerEmail: "",
   subscription: "Growth · Annual",
   seats: 8,
   createdAt: "2024-03-12",
   connectedAccounts: 6,
   members: [
-    { id: "member-john", name: "John Marvel", email: "johnmarvel@gmail.com", role: "Owner", joinedAt: "2024-03-12", status: "Active", lastActive: "Now" },
+    { id: "member-owner", name: "Workspace owner", email: "", role: "Owner", joinedAt: "2024-03-12", status: "Active", lastActive: "Now" },
     { id: "member-ada", name: "Ada Okafor", email: "ada@metrispot.io", role: "Admin", joinedAt: "2024-05-08", status: "Active", lastActive: "12 minutes ago" },
     { id: "member-sam", name: "Sam Williams", email: "sam@metrispot.io", role: "Analyst", joinedAt: "2024-06-21", status: "Active", lastActive: "Yesterday" },
     { id: "member-tobi", name: "Tobi Adebayo", email: "tobi@metrispot.io", role: "Viewer", joinedAt: "2024-08-03", status: "Suspended", lastActive: "May 18, 2025" },
@@ -23,9 +23,9 @@ export const initialWorkspace: Workspace = {
   ],
   activity: [
     { id: "activity-1", actor: "Ada Okafor", action: "connected a new account", target: "Instagram · @metrispot", when: "2 hours ago" },
-    { id: "activity-2", actor: "John Marvel", action: "invited a teammate", target: "Nia Campbell", when: "Yesterday" },
+    { id: "activity-2", actor: "Workspace owner", action: "invited a teammate", target: "Nia Campbell", when: "Yesterday" },
     { id: "activity-3", actor: "Sam Williams", action: "exported a report", target: "April performance summary", when: "Yesterday" },
-    { id: "activity-4", actor: "John Marvel", action: "updated workspace settings", target: "Workspace profile", when: "3 days ago" },
+    { id: "activity-4", actor: "Workspace owner", action: "updated workspace settings", target: "Workspace profile", when: "3 days ago" },
   ],
 };
 

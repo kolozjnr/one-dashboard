@@ -107,3 +107,23 @@
 .animate-fade-in {
   animation: fadeIn 0.3s ease-in-out;
 }
+
+@keyframes metrispotPulse {
+  0%, 100% { opacity: 0.72; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+.metrispot-loader {
+  transform-origin: center;
+  will-change: transform, opacity;
+  animation: metrispotPulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metrispot-loader,
+  .animate-pulse {
+    opacity: 1;
+    transform: none;
+    animation: none !important;
+  }
+}

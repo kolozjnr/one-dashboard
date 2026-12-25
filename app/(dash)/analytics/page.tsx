@@ -1,5 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ChartSkeleton, MetricGridSkeleton, TableSkeleton } from "@/components/ui/skeletons";
 import { AnalyticsBody } from "./analytics-body";
 
 export const metadata: Metadata = {
@@ -21,18 +23,18 @@ export default function AnalyticsPage() {
       <div className="container mx-auto px-4 py-8 w-full">
         <Suspense
           fallback={
-            <div className="space-y-6">
-              <div className="h-9 w-64 animate-pulse rounded-md bg-sunken" />
-              <div className="h-10 w-full animate-pulse rounded-md bg-sunken" />
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {Array.from({ length: 8 }).map((_, index) => (
-                  <div
-                    key={index}
-                    className="h-32 animate-pulse rounded-lg border border-line bg-surface"
-                  />
-                ))}
-              </div>
-              <div className="h-80 animate-pulse rounded-lg border border-line bg-surface" />
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label="Loading website analytics"
+              className="space-y-6"
+            >
+              <span className="sr-only">Loading website analytics</span>
+              <Skeleton className="h-9 w-64" />
+              <Skeleton className="h-10 w-full" />
+              <MetricGridSkeleton count={8} className="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
+              <ChartSkeleton />
+              <TableSkeleton rows={5} columns={5} />
             </div>
           }
         >

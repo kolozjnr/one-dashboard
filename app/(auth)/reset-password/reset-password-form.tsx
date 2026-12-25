@@ -50,7 +50,7 @@ export function ResetPasswordForm({ token }: { token: string }) {
           <AuthInputField id="password" label="NEW PASSWORD" type="password" name="password" autoComplete="new-password" value={password} onChange={setPassword} />
           <AuthInputField id="confirm-password" label="CONFIRM PASSWORD" type="password" name="confirm-password" autoComplete="new-password" value={confirmation} onChange={setConfirmation} />
           <button type="submit" disabled={submitting || !token} aria-busy={submitting} className="w-full flex justify-center py-3 px-4 rounded-md text-sm font-medium text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-70">
-            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>{submitting ? "Saving…" : "Reset Password"}</span></span>
+            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>{submitting ? "Resetting password…" : "Reset Password"}</span></span>
           </button>
         </form>
         <p className="mt-6 text-center text-sm text-muted"><Link href="/login" className="font-medium text-orange-600">Return to login</Link></p>

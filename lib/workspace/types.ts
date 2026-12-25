@@ -52,3 +52,38 @@ export interface WorkspaceRoleDefinition {
   ownerOnly?: boolean;
   custom?: boolean;
 }
+
+/** Response shapes returned by GET /workspaces and GET /workspaces/{workspaceId}. */
+export interface WorkspaceListItem {
+  id: string;
+  name: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail: string;
+  createdAt: string;
+  subscription: string;
+  seats: number;
+}
+
+export interface WorkspaceOverviewResponse extends WorkspaceListItem {
+  connectedAccounts: number;
+  members: Array<{
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    joinedAt: string;
+    status: "ACTIVE" | "SUSPENDED";
+  }>;
+  invitations: Array<{
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    invitedAt: string;
+    status: "PENDING" | "ACCEPTED" | "EXPIRED" | "REVOKED";
+    message?: string | null;
+  }>;
+  roles: Array<{ id: string; role: string; description: string; permissions: string[]; custom: boolean }>;
+  activity: Array<{ id: string; actor: string; action: string; target: string; when: string }>;
+}

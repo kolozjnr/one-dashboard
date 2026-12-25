@@ -1,56 +1,527 @@
 ﻿"use client";
 
-import { useMemo, useState } from "react";
-import { seed } from "@/lib/admin/mocks/user";
-import type { User } from "@/lib/admin/types/user";
+import { useCallback, useEffect, useState } from "react";
+import { apiRequest } from "@/lib/api-client";
+import { LoadingBlock, LoadingLabel } from "@/components/ui/metrispot-loader";
+import { errorMessage, formatDate, formatDateTime, titleCase } from "@/lib/admin/display";
 
+type AccountStatus = "ACTIVE" | "DISABLED";
 
+type UserRow = {
+  id: string;
+  email: string;
+  name: string | null;
+  status: AccountStatus;
+  emailVerified: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  workspaces: number;
+  platformRole: string | null;
+  platformRoleName: string | null;
+};
 
-const pill = (value: string) => value === "Active" || value === "Connected" || value === "Successful" ? "bg-emerald-50 text-emerald-700" : value === "Pending" ? "bg-amber-50 text-amber-700" : value === "Suspended" || value === "Failed" || value === "Disconnected" ? "bg-red-50 text-red-700" : "bg-sunken text-muted";
+type ListResult = {
+  items: UserRow[];
+  total: number;
+  page: number;
+  limit: number;
+};
+
+type UserDetail = {
+  id: string;
+  email: string;
+  name: string | null;
+  status: AccountStatus;
+  emailVerified: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  platformRole: { key: string; name: string } | null;
+  workspaces: { id: string; name: string; status: string; joinedAt: string; roles: string[] }[];
+  activity: { id: string; action: string; targetType: string; targetId: string | null; workspaceId: string | null; createdAt: string }[];
+};
 
 export default function Page() {
-  const [users, setUsers] = useState(seed);
-  const [filter, setFilter] = useState("All users");
-  const [search, setSearch] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [selected, setSelected] = useState<User | null>(null);
-  const [tab, setTab] = useState("Profile");
+  const [result, setResult] = useState<ListResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [confirm, setConfirm] = useState<User | null>(null);
-  const [edit, setEdit] = useState<User | null>(null);
-  const filtered = useMemo(() => users.filter((u) => {
-    const match = `${u.name} ${u.email}`.toLowerCase().includes(search.toLowerCase());
-    const category = filter === "All users" || (filter === "Subscribers" && u.category === "Subscriber / Owner") || (filter === "Team members" && u.category === "Team Member") || (filter === "Free users" && u.category === "Free User") || u.status === filter;
-    const date = new Date(u.registered).getTime();
-    return match && category && (!from || date >= new Date(from).getTime()) && (!to || date <= new Date(`${to}T23:59:59`).getTime());
-  }), [users, filter, search, from, to]);
-  const update = (id: number, changes: Partial<User>) => setUsers((all) => all.map((u) => u.id === id ? { ...u, ...changes } : u));
-  const openDetails = (user: User, nextTab = "Profile") => { setSelected(user); setTab(nextTab); };
-  const tabs = ["Profile", "Workspace", "Subscription", "Payments", "Connected accounts", "Activity"];
+  const [searchInput, setSearchInput] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(1);
+  const [detail, setDetail] = useState<UserDetail | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionKind, setActionKind] = useState<"verify" | "suspend" | "delete" | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
 
-  return <section className="space-y-6">
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><div className="mb-2 text-xs font-medium text-faint">Platform administration <span className="mx-1.5">·</span> Users</div><h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Users</h1><p className="mt-1 text-sm text-muted">Manage every registered account, workspace member, and administrator.</p></div><div className="rounded-xl border border-line bg-surface px-4 py-2 text-xs text-muted"><span className="font-bold text-ink">{users.length}</span> registered users</div></div>
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[["All users", users.length], ["Subscribers", users.filter(u=>u.category==="Subscriber / Owner").length], ["Team members", users.filter(u=>u.category==="Team Member").length], ["Free users", users.filter(u=>u.category==="Free User").length]].map(([label,count])=><button key={label} onClick={()=>setFilter(String(label))} className={`rounded-2xl border p-4 text-left transition ${filter===label?"border-brand bg-brand/5":"border-line bg-surface hover:border-line-strong"}`}><span className="text-[11px] text-faint">{label}</span><span className="mt-1 block text-xl font-bold">{count}</span></button>)}</div>
-    <div className="overflow-hidden rounded-2xl border border-line bg-surface"><div className="flex flex-col gap-3 border-b border-line p-4 xl:flex-row xl:items-center"><div className="relative min-w-[220px] flex-1"><span className="absolute left-3 top-2.5 text-faint">⌕</span><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search name or email..." className="w-full rounded-xl border border-line bg-sunken py-2.5 pl-9 pr-3 text-xs outline-none focus:border-brand"/></div><div className="flex flex-wrap gap-2">{["All users","Subscribers","Team members","Free users","Active","Suspended","Pending"].map(x=><button key={x} onClick={()=>setFilter(x)} className={`rounded-lg border px-3 py-2 text-[11px] font-medium ${filter===x?"border-brand bg-brand/5 text-brand":"border-line text-muted hover:bg-sunken"}`}>{x}</button>)}</div><div className="flex items-center gap-2 text-[11px] text-faint"><span>Registered</span><input aria-label="Registration date from" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="min-w-0 rounded-lg border border-line bg-surface px-2 py-2 text-ink"/><span>to</span><input aria-label="Registration date to" type="date" value={to} onChange={e=>setTo(e.target.value)} className="min-w-0 rounded-lg border border-line bg-surface px-2 py-2 text-ink"/></div></div>
-      <div className="overflow-x-auto"><table className="w-full min-w-[1220px] text-left"><thead className="bg-sunken/70 text-[10px] font-semibold uppercase tracking-wider text-faint"><tr>{["User","Email","Account Type","Workspace","Subscription","Account Status","Registration Date","Last Login","Actions"].map(x=><th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-line">{filtered.map(u=><tr key={u.id} className="text-xs hover:bg-sunken/40"><td className="px-4 py-3"><button onClick={()=>openDetails(u)} className="flex items-center gap-2.5 text-left"><span className="grid h-9 w-9 place-items-center rounded-full text-[11px] font-bold text-white" style={{backgroundColor:u.color}}>{u.initials}</span><span className="whitespace-nowrap font-semibold text-ink">{u.name}</span></button></td><td className="px-4 py-3 text-muted">{u.email}</td><td className="px-4 py-3"><span className="whitespace-nowrap rounded-full bg-sunken px-2.5 py-1 text-[10px] text-muted">{u.category}</span></td><td className="px-4 py-3 text-muted">{u.workspace}</td><td className="px-4 py-3 text-muted">{u.plan}</td><td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${pill(u.status)}`}>{u.status}</span></td><td className="px-4 py-3 text-muted">{u.registered}</td><td className="px-4 py-3 text-muted">{u.lastLogin}</td><td className="px-4 py-3"><details className="relative"><summary className="grid h-8 w-8 cursor-pointer list-none place-items-center rounded-lg border border-line text-faint hover:bg-sunken">•••</summary><div className="absolute right-0 z-10 mt-1 w-48 rounded-xl border border-line bg-surface p-1.5 shadow-xl">{[["View details","Profile"],["Subscription","Subscription"],["Payment history","Payments"],["Workspace","Workspace"],["Connected accounts","Connected accounts"],["User activity","Activity"]].map(([label,t])=><button key={label} onClick={()=>openDetails(u,t)} className="block w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-sunken">{label}</button>)}<button onClick={()=>setEdit(u)} className="block w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-sunken">Edit user</button>{u.status==="Suspended"?<button onClick={()=>{update(u.id,{status:"Active"});setNotice(`${u.name} reactivated`)}} className="block w-full rounded-lg px-3 py-2 text-left text-xs text-emerald-700 hover:bg-sunken">Reactivate</button>:<button onClick={()=>setConfirm(u)} className="block w-full rounded-lg px-3 py-2 text-left text-xs text-red-600 hover:bg-sunken">{u.status==="Pending"?"Suspend account":"Suspend account"}</button>}<button onClick={()=>setConfirm({...u,name:`Delete ${u.name}`})} className="block w-full rounded-lg px-3 py-2 text-left text-xs text-red-600 hover:bg-sunken">Delete account</button></div></details></td></tr>)}</tbody></table>{filtered.length===0&&<div className="p-12 text-center text-sm text-muted">No users match these filters.</div>}</div><div className="flex justify-between border-t border-line px-4 py-3 text-[11px] text-faint"><span>Showing {filtered.length} of {users.length} users</span><span>All registered accounts</span></div></div>
-    {notice&&<div className="fixed bottom-5 right-5 z-50 rounded-xl bg-ink px-4 py-3 text-sm text-surface shadow-xl">{notice}<button onClick={()=>setNotice("")} className="ml-4">×</button></div>}
-    {(selected||confirm||edit)&&<div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={e=>{if(e.target===e.currentTarget){setSelected(null);setConfirm(null);setEdit(null)}}}>
-      {selected&&<aside className="flex h-full w-full max-w-[720px] flex-col overflow-y-auto bg-surface shadow-2xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-surface px-6 py-4"><div><p className="text-[10px] font-semibold uppercase tracking-widest text-faint">User details</p><h2 className="mt-1 text-lg font-bold">{selected.name}</h2></div><button onClick={()=>setSelected(null)} className="rounded-lg border border-line px-3 py-1.5 text-sm text-muted">Close ×</button></div><div className="border-b border-line px-6 pt-5"><div className="flex items-center gap-3"><span className="grid h-12 w-12 place-items-center rounded-full text-sm font-bold text-white" style={{backgroundColor:selected.color}}>{selected.initials}</span><div><p className="font-semibold">{selected.name}</p><p className="text-xs text-muted">{selected.email}</p></div><span className={`ml-auto rounded-full px-2.5 py-1 text-[10px] ${pill(selected.status)}`}>{selected.status}</span></div><div className="mt-5 flex gap-5 overflow-x-auto">{tabs.map(t=><button key={t} onClick={()=>setTab(t)} className={`whitespace-nowrap border-b-2 pb-3 text-xs font-medium ${tab===t?"border-brand text-brand":"border-transparent text-muted"}`}>{t}</button>)}</div></div><div className="space-y-4 p-6">
-        {tab==="Profile"&&<><Card title="Profile"><Info label="Name" value={selected.name}/><Info label="Email" value={selected.email}/><Info label="Account type" value={selected.category}/><Info label="Registered" value={selected.registered}/><Info label="Last login" value={selected.lastLogin}/><Info label="Account status" value={selected.status}/></Card><Card title="Quick actions"><div className="flex flex-wrap gap-2"><button onClick={()=>{setEdit(selected);setSelected(null)}} className="rounded-lg border border-line px-3 py-2 text-xs">Edit information</button><button onClick={()=>openDetails(selected,"Subscription")} className="rounded-lg border border-line px-3 py-2 text-xs">View subscription</button><button onClick={()=>openDetails(selected,"Payments")} className="rounded-lg border border-line px-3 py-2 text-xs">Payment history</button></div></Card></>}
-        {tab==="Workspace"&&<Card title="Workspace"><Info label="Workspace" value={selected.workspace}/><Info label="Owner" value={selected.category==="Team Member"?(users.find(x=>x.workspace===selected.workspace&&x.category==="Subscriber / Owner")?.name??"—"):selected.name}/><Info label="Team members" value={selected.members.length?selected.members.join(", "):"No team members"}/><button onClick={()=>setNotice(`Opening ${selected.workspace} workspace`)} className="mt-3 rounded-lg border border-line px-3 py-2 text-xs">View workspace</button></Card>}
-        {tab==="Subscription"&&<Card title="Subscription"><Info label="Current plan" value={selected.plan}/><Info label="Status" value={selected.status==="Active"?"Active":"Not active"}/><Info label="Start date" value={selected.registered}/><Info label="Expiry date" value={selected.category==="Subscriber / Owner"?"Nov 12, 2026":"—"}/><Info label="Renewal date" value={selected.category==="Subscriber / Owner"?"Nov 12, 2026":"—"}/></Card>}
-        {tab==="Payments"&&<><Card title="Payment summary"><Info label="Total payments" value={String(selected.payments.length)}/><Info label="Successful" value={String(selected.payments.filter(x=>x.includes("Successful")).length)}/><Info label="Failed" value={String(selected.payments.filter(x=>x.includes("Failed")).length)}/></Card><Card title="Payment history"><Rows values={selected.payments}/></Card></>}
-        {tab==="Connected accounts"&&<Card title="Connected social accounts"><Rows values={selected.accounts} empty="No connected social accounts."/></Card>}
-        {tab==="Activity"&&<Card title="Recent activity"><Rows values={selected.activity} empty="No recorded activity."/></Card>}
-      </div></aside>}
-      {confirm&&<div className="m-auto w-[min(420px,calc(100%-32px))] rounded-2xl bg-surface p-6 shadow-2xl"><p className="text-lg font-bold">{confirm.name.startsWith("Delete ")?"Delete account?":"Suspend account?"}</p><p className="mt-2 text-sm leading-6 text-muted">{confirm.name.startsWith("Delete ")?`This permanently removes ${confirm.name.slice(7)} from the user directory.`:`${confirm.name} will lose access until the account is reactivated.`}</p><div className="mt-6 flex justify-end gap-2"><button onClick={()=>setConfirm(null)} className="rounded-lg border border-line px-4 py-2 text-xs">Cancel</button><button onClick={()=>{const deleting=confirm.name.startsWith("Delete ");if(deleting)setUsers(a=>a.filter(u=>u.id!==confirm.id));else update(confirm.id,{status:"Suspended"});setNotice(deleting?`${confirm.name.slice(7)} deleted`:`${confirm.name} suspended`);setConfirm(null)}} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white">{confirm.name.startsWith("Delete ")?"Delete account":"Suspend account"}</button></div></div>}
-      {edit&&<div className="m-auto w-[min(460px,calc(100%-32px))] rounded-2xl bg-surface p-6 shadow-2xl"><p className="text-lg font-bold">Edit user information</p><form className="mt-5 space-y-4" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);update(edit.id,{name:String(data.get("name")),email:String(data.get("email"))});setNotice("User information updated");setEdit(null)}}><label className="block text-xs font-medium">Name<input name="name" defaultValue={edit.name} className="mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm"/></label><label className="block text-xs font-medium">Email<input name="email" type="email" defaultValue={edit.email} className="mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm"/></label><div className="flex justify-end gap-2 pt-2"><button type="button" onClick={()=>setEdit(null)} className="rounded-lg border border-line px-4 py-2 text-xs">Cancel</button><button className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white">Save changes</button></div></form></div>}
-    </div>}
-  </section>;
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const query = new URLSearchParams({ page: String(page), limit: "20" });
+      if (appliedSearch.trim()) query.set("q", appliedSearch.trim());
+      if (status) query.set("status", status);
+      setResult(await apiRequest<ListResult>(`admin/users?${query.toString()}`));
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not load users"));
+    } finally {
+      setLoading(false);
+    }
+  }, [appliedSearch, page, status]);
+
+  useEffect(() => {
+    // Intentional request effect; load owns and finalizes its pending state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  const openUser = useCallback(async (userId: string) => {
+    setDetailId(userId);
+    setDetail({ id: userId } as UserDetail);
+    setDetailError("");
+    setDetailLoading(true);
+    setDeleteOpen(false);
+    setDeleteReason("");
+    try {
+      setDetail(await apiRequest<UserDetail>(`admin/users/${userId}`));
+      setError("");
+    } catch (cause) {
+      const text = errorMessage(cause, "Could not load user details");
+      setDetail(null);
+      setDetailError(text);
+      setError(text);
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const closeDetail = () => {
+    setDetailId(null);
+    setDetail(null);
+    setDetailError("");
+    setDeleteOpen(false);
+  };
+
+  async function runAction(
+    kind: "verify" | "suspend",
+    action: () => Promise<unknown>,
+    message: string,
+  ) {
+    setActionBusy(true);
+    setActionKind(kind);
+    setError("");
+    setNotice("");
+    setDetailError("");
+    try {
+      await action();
+      setNotice(message);
+      await load();
+      if (detail) {
+        try {
+          setDetail(await apiRequest<UserDetail>(`admin/users/${detail.id}`));
+        } catch (cause) {
+          setDetailError(errorMessage(cause, "User was updated but details could not be reloaded"));
+        }
+      }
+    } catch (cause) {
+      const text = errorMessage(cause, "Action failed");
+      setError(text);
+      if (detail) setDetailError(text);
+    } finally {
+      setActionBusy(false);
+      setActionKind(null);
+    }
+  }
+
+  async function toggleVerified() {
+    if (!detail) return;
+    await runAction(
+      "verify",
+      () =>
+        apiRequest(`admin/users/${detail.id}`, {
+          method: "PATCH",
+          body: { emailVerified: !detail.emailVerified },
+        }),
+      detail.emailVerified ? "Email marked as unverified" : "Email marked as verified",
+    );
+  }
+
+  async function toggleSuspended() {
+    if (!detail) return;
+    const suspending = detail.status === "ACTIVE";
+    await runAction(
+      "suspend",
+      () =>
+        apiRequest(`admin/users/${detail.id}/${suspending ? "suspend" : "reactivate"}`, {
+          method: "POST",
+        }),
+      suspending ? "User suspended and sessions revoked" : "User reactivated",
+    );
+  }
+
+  async function deleteUser() {
+    if (!detail) return;
+    setActionBusy(true);
+    setActionKind("delete");
+    setError("");
+    setDetailError("");
+    setNotice("");
+    try {
+      const query = deleteReason.trim() ? `?reason=${encodeURIComponent(deleteReason.trim())}` : "";
+      await apiRequest(`admin/users/${detail.id}${query}`, { method: "DELETE" });
+      setNotice("User anonymized and removed from active accounts");
+      closeDetail();
+      await load();
+    } catch (cause) {
+      const text = errorMessage(cause, "Could not delete user");
+      setError(text);
+      setDetailError(text);
+    } finally {
+      setActionBusy(false);
+      setActionKind(null);
+    }
+  }
+
+  const totalPages = result ? Math.max(1, Math.ceil(result.total / result.limit)) : 1;
+  const statusBadge = (value: AccountStatus) =>
+    value === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700";
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="mb-2 text-xs font-medium text-faint">Platform administration · Users</div>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Users</h1>
+          <p className="mt-1 text-sm text-muted">Search accounts, inspect workspace memberships and manage account access.</p>
+        </div>
+        <button
+          onClick={() => void load()}
+          disabled={loading}
+          aria-busy={loading}
+          className="rounded-xl border border-line bg-surface px-4 py-2.5 text-xs font-medium disabled:opacity-50"
+        >
+          {loading ? <LoadingLabel>Refreshing users</LoadingLabel> : "Refresh"}
+        </button>
+      </div>
+
+      {notice && (
+        <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+      {error && !detailId && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="rounded-lg border border-red-300 px-3 py-1 text-xs disabled:opacity-50"
+          >
+            {loading ? <LoadingLabel>Retrying</LoadingLabel> : "Retry"}
+          </button>
+        </div>
+      )}
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          setPage(1);
+          setAppliedSearch(searchInput);
+        }}
+        className="grid gap-3 rounded-2xl border border-line bg-surface p-4 sm:grid-cols-[1fr_200px_auto]"
+      >
+        <input
+          value={searchInput}
+          onChange={(event) => setSearchInput(event.target.value)}
+          placeholder="Search by email or display name"
+          className="min-w-0 rounded-xl border border-line bg-sunken px-3 py-2.5 text-sm outline-none focus:border-brand"
+        />
+        <select
+          value={status}
+          onChange={(event) => {
+            setStatus(event.target.value);
+            setPage(1);
+          }}
+          className="rounded-xl border border-line bg-sunken px-3 py-2.5 text-sm outline-none focus:border-brand"
+        >
+          <option value="">All statuses</option>
+          <option value="ACTIVE">Active</option>
+          <option value="DISABLED">Disabled</option>
+        </select>
+        <button type="submit" className="rounded-xl bg-brand px-5 py-2.5 text-sm font-medium text-white">
+          Search
+        </button>
+      </form>
+
+      <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-left text-xs">
+            <thead className="border-b border-line bg-sunken text-[11px] font-medium uppercase tracking-wide text-faint">
+              <tr>
+                <th className="px-4 py-3">User</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Email verified</th>
+                <th className="px-4 py-3">Workspaces</th>
+                <th className="px-4 py-3">Platform role</th>
+                <th className="px-4 py-3">Last login</th>
+                <th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {loading && !result && (
+                <tr>
+                  <td colSpan={7} className="p-4">
+                    <LoadingBlock label="Loading users" className="py-8" />
+                  </td>
+                </tr>
+              )}
+              {result?.items.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted">
+                    No users match these filters.
+                  </td>
+                </tr>
+              )}
+              {result?.items.map((user) => (
+                <tr key={user.id} className="hover:bg-sunken/50">
+                  <td className="px-4 py-3">
+                    <div className="font-semibold">{user.name ?? "Unnamed user"}</div>
+                    <div className="mt-0.5 text-[11px] text-muted">{user.email}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`inline-flex rounded-full px-2.5 py-1 font-medium ${statusBadge(user.status)}`}>
+                      {titleCase(user.status)}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-muted">{user.emailVerified ? "Verified" : "Not verified"}</td>
+                  <td className="px-4 py-3 text-muted">{user.workspaces}</td>
+                  <td className="px-4 py-3">
+                    {user.platformRoleName ? (
+                      <span className="inline-flex rounded-full bg-violet-50 px-2.5 py-1 font-medium text-violet-700">
+                        {user.platformRoleName}
+                      </span>
+                    ) : (
+                      <span className="text-faint">—</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-muted">{formatDateTime(user.lastLoginAt)}</td>
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      onClick={() => void openUser(user.id)}
+                      className="rounded-lg border border-line px-3 py-1.5 text-[11px] font-medium hover:bg-sunken"
+                    >
+                      View
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 text-xs text-muted">
+          <span>{result ? `${result.total} users · Page ${result.page} of ${totalPages}` : "—"}</span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={page <= 1 || loading}
+              className="rounded-lg border border-line px-3 py-1.5 disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+              disabled={page >= totalPages || loading}
+              className="rounded-lg border border-line px-3 py-1.5 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {detailId && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 sm:p-8">
+          <div className="w-full max-w-3xl rounded-2xl border border-line bg-surface shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-line p-5">
+              <div className="min-w-0">
+                <h2 className="truncate text-lg font-bold">{detail?.email || "User details"}</h2>
+                {detail?.name && <p className="mt-0.5 text-xs text-muted">{detail.name}</p>}
+              </div>
+              <button
+                onClick={closeDetail}
+                className="rounded-lg border border-line px-3 py-1.5 text-xs hover:bg-sunken"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="max-h-[70vh] space-y-5 overflow-y-auto p-5">
+              {detailError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800"
+                >
+                  <span>{detailError}</span>
+                  {!detail && detailId && (
+                    <button
+                      type="button"
+                      onClick={() => void openUser(detailId)}
+                      disabled={detailLoading}
+                      className="rounded-lg border border-red-300 px-3 py-1 text-xs disabled:opacity-50"
+                    >
+                      {detailLoading ? <LoadingLabel>Retrying</LoadingLabel> : "Retry"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {detailLoading ? (
+                <LoadingBlock label="Loading user details" className="py-10" />
+              ) : detail?.createdAt ? (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {[
+                      ["Account status", titleCase(detail.status)],
+                      ["Email verified", detail.emailVerified ? "Yes" : "No"],
+                      ["Platform role", detail.platformRole?.name ?? "None"],
+                      ["Created", formatDate(detail.createdAt)],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-xl border border-line bg-sunken p-3">
+                        <span className="block text-[10px] font-medium uppercase tracking-wide text-faint">{label}</span>
+                        <strong className="mt-1 block text-sm">{value}</strong>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => void toggleVerified()}
+                      disabled={actionBusy}
+                      aria-busy={actionKind === "verify"}
+                      className="rounded-xl border border-line px-3 py-2 text-xs font-medium disabled:opacity-50"
+                    >
+                      {actionKind === "verify"
+                        ? <LoadingLabel>Updating verification</LoadingLabel>
+                        : detail.emailVerified ? "Mark email unverified" : "Mark email verified"}
+                    </button>
+                    <button
+                      onClick={() => void toggleSuspended()}
+                      disabled={actionBusy}
+                      aria-busy={actionKind === "suspend"}
+                      className="rounded-xl border border-line px-3 py-2 text-xs font-medium disabled:opacity-50"
+                    >
+                      {actionKind === "suspend"
+                        ? <LoadingLabel>Updating access</LoadingLabel>
+                        : detail.status === "ACTIVE" ? "Suspend account" : "Reactivate account"}
+                    </button>
+                    <button
+                      onClick={() => setDeleteOpen((current) => !current)}
+                      disabled={actionBusy}
+                      className="rounded-xl border border-red-200 px-3 py-2 text-xs font-medium text-red-700 disabled:opacity-50"
+                    >
+                      Delete account
+                    </button>
+                  </div>
+
+                  {deleteOpen && (
+                    <div className="rounded-xl border border-red-200 bg-red-50/60 p-4">
+                      <h3 className="text-sm font-semibold text-red-900">Anonymize this account</h3>
+                      <p className="mt-1 text-xs text-red-800">
+                        Personal details and sessions are removed while financial and audit records are retained. Platform
+                        roles must be revoked first, and this action cannot be undone.
+                      </p>
+                      <textarea
+                        value={deleteReason}
+                        onChange={(event) => setDeleteReason(event.target.value)}
+                        maxLength={500}
+                        rows={2}
+                        placeholder="Optional reason recorded in the audit log"
+                        className="mt-3 w-full rounded-xl border border-red-200 bg-surface px-3 py-2 text-sm outline-none"
+                      />
+                      <div className="mt-3 flex justify-end gap-2">
+                        <button
+                          onClick={() => setDeleteOpen(false)}
+                          className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => void deleteUser()}
+                          disabled={actionBusy}
+                          className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          {actionKind === "delete" ? <LoadingLabel>Deleting account</LoadingLabel> : "Confirm delete"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <h3 className="text-sm font-bold">Workspace memberships</h3>
+                    <div className="mt-2 overflow-hidden rounded-xl border border-line">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-sunken text-[10px] uppercase tracking-wide text-faint">
+                          <tr>
+                            <th className="px-3 py-2">Workspace</th>
+                            <th className="px-3 py-2">Membership</th>
+                            <th className="px-3 py-2">Roles</th>
+                            <th className="px-3 py-2">Joined</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {detail.workspaces.length === 0 && (
+                            <tr>
+                              <td colSpan={4} className="px-3 py-5 text-center text-muted">
+                                No active workspace memberships.
+                              </td>
+                            </tr>
+                          )}
+                          {detail.workspaces.map((workspace) => (
+                            <tr key={workspace.id}>
+                              <td className="px-3 py-2.5 font-medium">{workspace.name}</td>
+                              <td className="px-3 py-2.5 text-muted">{titleCase(workspace.status)}</td>
+                              <td className="px-3 py-2.5 text-muted">{workspace.roles.join(", ") || "—"}</td>
+                              <td className="px-3 py-2.5 text-muted">{formatDate(workspace.joinedAt)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-bold">Recent user activity</h3>
+                    <div className="mt-2 divide-y divide-line rounded-xl border border-line">
+                      {detail.activity.length === 0 && (
+                        <p className="px-3 py-5 text-center text-xs text-muted">No recorded activity.</p>
+                      )}
+                      {detail.activity.map((entry) => (
+                        <div key={entry.id} className="flex items-start justify-between gap-3 px-3 py-2.5 text-xs">
+                          <div>
+                            <span className="font-medium">{titleCase(entry.action.replace(/\./g, "_"))}</span>
+                            <span className="ml-2 text-faint">
+                              {entry.targetType}
+                              {entry.targetId ? ` · ${entry.targetId}` : ""}
+                            </span>
+                          </div>
+                          <time className="whitespace-nowrap text-[10px] text-faint">{formatDateTime(entry.createdAt)}</time>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
-
-function Card({title,children}:{title:string;children:React.ReactNode}){return <section className="rounded-xl border border-line p-4"><h3 className="mb-3 text-sm font-semibold">{title}</h3>{children}</section>}
-function Info({label,value}:{label:string;value:string}){return <div className="flex justify-between gap-4 border-t border-line py-2.5 first:border-0"><span className="text-xs text-faint">{label}</span><span className="text-right text-xs font-medium">{value}</span></div>}
-function Rows({values,empty="No records available."}:{values:string[];empty?:string}){return values.length?<div className="divide-y divide-line">{values.map((v,i)=><div key={i} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"><span className="text-xs">{v}</span>{v.includes("Connected")||v.includes("Disconnected")||v.includes("Successful")||v.includes("Failed")?<span className={`shrink-0 rounded-full px-2 py-1 text-[10px] ${pill(v.split(" · ").at(-1)??"")}`}>{v.split(" · ").at(-1)}</span>:null}</div>)}</div>:<p className="text-xs text-muted">{empty}</p>}
-

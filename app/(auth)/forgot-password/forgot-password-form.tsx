@@ -82,7 +82,7 @@ export function ForgotPasswordForm() {
             aria-busy={submitting}
             className="w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-xs text-sm font-medium text-white bg-orange-600 hover:bg-orange-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-500"
           >
-            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>Send Reset Link</span></span>
+            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>{submitting ? "Sending reset link…" : "Send Reset Link"}</span></span>
           </button>
           <div className="flex justify-center">
             <small className="text-orange-500 text-center">

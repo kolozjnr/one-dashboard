@@ -138,7 +138,7 @@ export function LoginForm() {
             aria-busy={submitting}
             className="w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-xs text-sm font-medium text-white bg-orange-600 hover:bg-orange-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-500 disabled:opacity-70"
           >
-            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>Log Into Account</span></span>
+            <span className="inline-flex items-center justify-center gap-2">{submitting && <SubmitSpinner />}<span>{submitting ? "Logging in…" : "Log Into Account"}</span></span>
           </button>
         </form>
 

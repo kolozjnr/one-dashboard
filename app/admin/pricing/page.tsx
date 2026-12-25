@@ -1,32 +1,544 @@
 ﻿"use client";
 
-import { useState } from "react";
-import { seed } from "@/lib/admin/mocks/plan";
-import type { Plan } from "@/lib/admin/types/plan";
+import { useCallback, useEffect, useState } from "react";
+import { apiRequest } from "@/lib/api-client";
+import { LoadingBlock, LoadingLabel } from "@/components/ui/metrispot-loader";
+import { errorMessage, formatMoney, titleCase } from "@/lib/admin/display";
 
-const blank=():Omit<Plan,"id">=>({name:"",description:"",monthly:0,annual:0,currency:"USD",interval:"Monthly",features:[],accounts:1,members:1,history:30,reports:10,websites:1,ai:5,priority:false,active:true,archived:false,order:6,popular:false});
-const unlimited=(n:number)=>n===0?"Unlimited":String(n);
+type PlanFeature = { key: string; label: string; value: string | null };
 
-export default function Page(){
- const [plans,setPlans]=useState(seed);const [modal,setModal]=useState(false);const [editing,setEditing]=useState<Plan|null>(null);const [form,setForm]=useState<Omit<Plan,"id">>(blank());const [errors,setErrors]=useState<Record<string,string>>({});const [annualPreview,setAnnualPreview]=useState(false);const [notice,setNotice]=useState("");const [archive,setArchive]=useState<Plan|null>(null);
- const ordered=[...plans].filter(p=>!p.archived).sort((a,b)=>a.order-b.order);
- const open=(p?:Plan)=>{setErrors({});if(p){setEditing(p);const{id,...rest}=p;void id;setForm({...rest})}else{setEditing(null);setForm({...blank(),order:Math.max(0,...plans.map(x=>x.order))+1})}setModal(true)};
- const set=<K extends keyof Omit<Plan,"id">>(key:K,value:Omit<Plan,"id">[K])=>setForm(old=>({...old,[key]:value}));
- const save=(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();const err:Record<string,string>={};if(!form.name.trim())err.name="Plan name is required.";if(plans.some(p=>p.name.toLowerCase()===form.name.trim().toLowerCase()&&p.id!==editing?.id))err.name="A plan with this name already exists.";if(form.monthly<0)err.monthly="Price cannot be negative.";if(form.annual<0)err.annual="Price cannot be negative.";if(!form.currency.trim())err.currency="Enter a currency.";if(!form.features.some(x=>x.trim()))err.features="Add at least one feature.";for(const k of ["accounts","members","history","reports","websites","ai"] as const)if(form[k]<0)err[k]="Limit cannot be negative. Use 0 for unlimited.";if(!Number.isInteger(form.order)||form.order<1)err.order="Display order must be a positive number.";setErrors(err);if(Object.keys(err).length)return;const record={...form,name:form.name.trim(),description:form.description.trim(),features:form.features.map(x=>x.trim()).filter(Boolean)};if(editing)setPlans(a=>a.map(p=>p.id===editing.id?{...p,...record}:p));else setPlans(a=>[...a,{...record,id:Math.max(0,...a.map(x=>x.id))+1}]);setNotice(editing?"Plan updated":"Plan created");setModal(false)};
- const duplicate=(p:Plan)=>{const copy={...p,id:Math.max(0,...plans.map(x=>x.id))+1,name:`${p.name} copy`,order:Math.max(0,...plans.map(x=>x.order))+1,active:false,archived:false,popular:false};setPlans(a=>[...a,copy]);setNotice(`${copy.name} created as inactive`)};
- const reorder=(p:Plan,delta:number)=>{const sorted=[...ordered];const i=sorted.findIndex(x=>x.id===p.id);const j=i+delta;if(j<0||j>=sorted.length)return;[sorted[i],sorted[j]]=[sorted[j],sorted[i]];setPlans(all=>all.map(x=>{const pos=sorted.findIndex(y=>y.id===x.id);return pos<0?x:{...x,order:pos+1}}))};
- return <section className="space-y-6"><div className="flex flex-wrap items-end justify-between gap-4"><div><div className="mb-2 text-xs font-medium text-faint">Platform administration <span className="mx-1.5">·</span> Pricing plans</div><h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Pricing Management</h1><p className="mt-1 text-sm text-muted">Manage public plan details and preview pricing card changes.</p></div><button onClick={()=>open()} className="rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-white">＋ Create plan</button></div>
- <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3"><p className="text-xs leading-5 text-amber-900">Pricing changes update this mock preview only. Subscription billing is not connected.</p><label className="flex items-center gap-2 text-xs font-medium text-amber-950"><input type="checkbox" checked={annualPreview} onChange={e=>setAnnualPreview(e.target.checked)} className="accent-orange-600"/>Preview annual billing</label></div>
- <div className="overflow-hidden rounded-2xl border border-line bg-surface"><div className="border-b border-line p-4"><h2 className="font-semibold">Subscription plans</h2><p className="mt-1 text-xs text-muted">Edit price, feature limits, availability, and display order.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[1150px] text-left"><thead className="bg-sunken/70 text-[10px] font-semibold uppercase tracking-wider text-faint"><tr>{["Order","Plan","Monthly","Annual","Accounts","Team members","History","Reports","Websites","AI insights","Status","Actions"].map(x=><th key={x} className="px-3 py-3">{x}</th>)}</tr></thead><tbody className="divide-y divide-line">{ordered.map((p,i)=><tr key={p.id} className="text-xs hover:bg-sunken/40"><td className="px-3 py-3"><div className="flex items-center gap-1"><span className="w-5">{p.order}</span><button disabled={i===0} onClick={()=>reorder(p,-1)} className="rounded px-1 text-muted disabled:opacity-30" aria-label={`Move ${p.name} up`}>↑</button><button disabled={i===ordered.length-1} onClick={()=>reorder(p,1)} className="rounded px-1 text-muted disabled:opacity-30" aria-label={`Move ${p.name} down`}>↓</button></div></td><td className="px-3 py-3"><b>{p.name}</b>{p.popular&&<span className="ml-2 rounded-full bg-brand/10 px-2 py-1 text-[9px] text-brand">Popular</span>}<span className="mt-0.5 block max-w-48 truncate text-[10px] text-faint">{p.description}</span></td><td className="px-3 py-3">{format(p.monthly,p.currency)}</td><td className="px-3 py-3">{format(p.annual,p.currency)}</td><td className="px-3 py-3">{unlimited(p.accounts)}</td><td className="px-3 py-3">{unlimited(p.members)}</td><td className="px-3 py-3">{p.history?`${p.history} days`:"Unlimited"}</td><td className="px-3 py-3">{unlimited(p.reports)}</td><td className="px-3 py-3">{unlimited(p.websites)}</td><td className="px-3 py-3">{unlimited(p.ai)}</td><td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] ${p.active?"bg-emerald-50 text-emerald-700":"bg-sunken text-muted"}`}>{p.active?"Active":"Inactive"}</span></td><td className="px-3 py-3"><details className="relative"><summary className="grid h-8 w-8 cursor-pointer list-none place-items-center rounded-lg border border-line text-faint">•••</summary><div className="absolute right-0 z-10 mt-1 w-44 rounded-xl border border-line bg-surface p-1.5 shadow-xl"><button onClick={()=>open(p)} className="block w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-sunken">Edit plan</button><button onClick={()=>duplicate(p)} className="block w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-sunken">Duplicate plan</button><button onClick={()=>setPlans(a=>a.map(x=>x.id===p.id?{...x,active:!x.active}:x))} className="block w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-sunken">{p.active?"Deactivate":"Activate"}</button><button onClick={()=>setArchive(p)} className="block w-full rounded-lg px-3 py-2 text-left text-xs text-red-600 hover:bg-sunken">Archive plan</button></div></details></td></tr>)}</tbody></table></div></div>
- <div><div className="mb-3 flex items-end justify-between"><div><h2 className="text-lg font-bold">Public pricing preview</h2><p className="mt-1 text-xs text-muted">Preview updates as you edit the plan data above.</p></div><span className="rounded-full border border-line bg-surface px-3 py-1.5 text-[10px] text-faint">{annualPreview?"Annual billing":"Monthly billing"}</span></div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">{ordered.filter(p=>p.active).map(p=><article key={p.id} className={`relative flex flex-col rounded-2xl border bg-surface p-5 ${p.popular?"border-brand shadow-lg shadow-brand/10":"border-line"}`}>{p.popular&&<span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-brand px-3 py-1 text-[9px] font-semibold text-white">Most popular</span>}<h3 className="text-lg font-bold">{p.name}</h3><p className="mt-1 min-h-9 text-[11px] leading-4 text-muted">{p.description}</p><p className="mt-4 text-3xl font-bold">{format(annualPreview?p.annual:p.monthly,p.currency)}<span className="text-xs font-normal text-faint"> / {annualPreview?"year":"month"}</span></p>{annualPreview&&p.monthly>0&&<p className="mt-1 text-[10px] text-muted">Equivalent to {format(p.annual/12,p.currency)} monthly</p>}<button className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-semibold ${p.popular?"bg-brand text-white":"border border-line text-ink"}`}>{p.monthly===0?"Get started":"Choose plan"}</button><div className="mt-4 space-y-2 border-t border-line pt-4">{p.features.map((f,i)=><p key={`${i}-${f}`} className="flex gap-2 text-[10px] leading-4"><span className="text-emerald-600">✓</span>{f}</p>)}</div></article>)}</div></div>
- {notice&&<div className="fixed bottom-5 right-5 z-50 rounded-xl bg-ink px-4 py-3 text-sm text-surface shadow-xl">{notice}<button onClick={()=>setNotice("")} className="ml-4">×</button></div>}
- {(modal||archive)&&<div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={e=>{if(e.target===e.currentTarget){setModal(false);setArchive(null)}}}>
- {modal&&<aside className="flex h-full w-full max-w-[640px] flex-col overflow-y-auto bg-surface shadow-2xl"><header className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-surface px-6 py-4"><div><p className="text-[10px] uppercase tracking-widest text-faint">Public pricing</p><h2 className="mt-1 text-lg font-bold">{editing?"Edit plan":"Create plan"}</h2></div><button onClick={()=>setModal(false)} className="rounded-lg border border-line px-3 py-1.5 text-sm">Close ×</button></header><form onSubmit={save} className="space-y-4 p-6"><div className="grid gap-4 sm:grid-cols-2"><Field label="Plan name" error={errors.name}><input value={form.name} onChange={e=>set("name",e.target.value)} className={input}/></Field><Field label="Currency" error={errors.currency}><select value={form.currency} onChange={e=>set("currency",e.target.value)} className={input}>{["USD","NGN","GBP","EUR"].map(x=><option key={x}>{x}</option>)}</select></Field></div><Field label="Description"><textarea rows={2} value={form.description} onChange={e=>set("description",e.target.value)} className={input}/></Field><div className="grid gap-4 sm:grid-cols-3"><Field label="Monthly price" error={errors.monthly}><input type="number" min="0" step="0.01" value={form.monthly} onChange={e=>set("monthly",Number(e.target.value))} className={input}/></Field><Field label="Annual price" error={errors.annual}><input type="number" min="0" step="0.01" value={form.annual} onChange={e=>set("annual",Number(e.target.value))} className={input}/></Field><Field label="Default billing interval"><select value={form.interval} onChange={e=>set("interval",e.target.value as Plan["interval"])} className={input}><option>Monthly</option><option>Annual</option></select></Field></div><Field label="Features (one per line)" error={errors.features}><textarea rows={5} value={form.features.join("\n")} onChange={e=>set("features",e.target.value.split("\n"))} className={input}/></Field><div className="grid gap-4 sm:grid-cols-3">{([["Maximum connected accounts","accounts"],["Maximum team members","members"],["Analytics history (days)","history"],["Monthly report limit","reports"],["Website limit","websites"],["AI insight limit","ai"]] as [string,"accounts"|"members"|"history"|"reports"|"websites"|"ai"][]).map(([label,key])=><Field key={key} label={label} error={errors[key]}><input type="number" min="0" value={form[key]} onChange={e=>set(key,Number(e.target.value))} className={input}/></Field>)}</div><p className="-mt-2 text-[10px] text-faint">Use 0 for unlimited limits.</p><Field label="Display order" error={errors.order}><input type="number" min="1" value={form.order} onChange={e=>set("order",Number(e.target.value))} className={input}/></Field><div className="flex flex-wrap gap-5 text-xs"><label className="flex items-center gap-2"><input type="checkbox" checked={form.priority} onChange={e=>set("priority",e.target.checked)} className="accent-orange-600"/>Priority support</label><label className="flex items-center gap-2"><input type="checkbox" checked={form.popular} onChange={e=>set("popular",e.target.checked)} className="accent-orange-600"/>Popular plan badge</label><label className="flex items-center gap-2"><input type="checkbox" checked={form.active} onChange={e=>set("active",e.target.checked)} className="accent-orange-600"/>Active</label></div><div className="sticky bottom-0 flex justify-end gap-2 border-t border-line bg-surface py-4"><button type="button" onClick={()=>setModal(false)} className="rounded-lg border border-line px-4 py-2 text-xs">Cancel</button><button className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white">{editing?"Save changes":"Create plan"}</button></div></form></aside>}
- {archive&&<div className="m-auto w-[min(420px,calc(100%-32px))] rounded-2xl bg-surface p-6 shadow-2xl"><h2 className="text-lg font-bold">Archive {archive.name}?</h2><p className="mt-2 text-sm leading-6 text-muted">This removes the plan from the pricing preview while preserving its configuration in this mock page.</p><div className="mt-6 flex justify-end gap-2"><button onClick={()=>setArchive(null)} className="rounded-lg border border-line px-4 py-2 text-xs">Cancel</button><button onClick={()=>{setPlans(a=>a.map(p=>p.id===archive.id?{...p,archived:true,active:false}:p));setNotice(`${archive.name} archived`);setArchive(null)}} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white">Archive plan</button></div></div>}
- </div>}
- </section>
+type Plan = {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  monthlyAmount: number;
+  annualAmount: number | null;
+  currency: string;
+  interval: "MONTHLY" | "YEARLY";
+  trialDays: number;
+  seatLimit: number;
+  maxConnectedAccounts: number;
+  maxWebsites: number;
+  analyticsHistoryDays: number;
+  maxReportsPerMonth: number;
+  maxAiRequestsPerMonth: number;
+  displayOrder: number;
+  isActive: boolean;
+  features: PlanFeature[];
+  subscriptions: number;
+};
+
+type FeatureDraft = { key: string; label: string; value: string };
+
+type FormState = {
+  key: string;
+  name: string;
+  description: string;
+  monthlyAmount: string;
+  annualAmount: string;
+  currency: string;
+  interval: "MONTHLY" | "YEARLY";
+  trialDays: string;
+  seatLimit: string;
+  maxConnectedAccounts: string;
+  maxWebsites: string;
+  analyticsHistoryDays: string;
+  maxReportsPerMonth: string;
+  maxAiRequestsPerMonth: string;
+  displayOrder: string;
+  isActive: boolean;
+  features: FeatureDraft[];
+};
+
+const emptyForm: FormState = {
+  key: "",
+  name: "",
+  description: "",
+  monthlyAmount: "0",
+  annualAmount: "",
+  currency: "USD",
+  interval: "MONTHLY",
+  trialDays: "0",
+  seatLimit: "5",
+  maxConnectedAccounts: "5",
+  maxWebsites: "1",
+  analyticsHistoryDays: "30",
+  maxReportsPerMonth: "10",
+  maxAiRequestsPerMonth: "100",
+  displayOrder: "0",
+  isActive: true,
+  features: [],
+};
+
+const field = "mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-brand";
+const labelClass = "block text-[11px] font-medium text-muted";
+
+function toForm(plan: Plan): FormState {
+  return {
+    key: plan.key,
+    name: plan.name,
+    description: plan.description ?? "",
+    monthlyAmount: String(plan.monthlyAmount),
+    annualAmount: plan.annualAmount === null ? "" : String(plan.annualAmount),
+    currency: plan.currency,
+    interval: plan.interval,
+    trialDays: String(plan.trialDays),
+    seatLimit: String(plan.seatLimit),
+    maxConnectedAccounts: String(plan.maxConnectedAccounts),
+    maxWebsites: String(plan.maxWebsites),
+    analyticsHistoryDays: String(plan.analyticsHistoryDays),
+    maxReportsPerMonth: String(plan.maxReportsPerMonth),
+    maxAiRequestsPerMonth: String(plan.maxAiRequestsPerMonth),
+    displayOrder: String(plan.displayOrder),
+    isActive: plan.isActive,
+    features: plan.features.map((feature) => ({ key: feature.key, label: feature.label, value: feature.value ?? "" })),
+  };
 }
-function format(amount:number,currency:string){return new Intl.NumberFormat("en-US",{style:"currency",currency,maximumFractionDigits:amount%1?2:0}).format(amount)}
-const input="mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-sm outline-none focus:border-brand";
-function Field({label,error,children}:{label:string;error?:string;children:React.ReactNode}){return <label className="block text-xs font-medium">{label}{children}{error&&<span className="mt-1 block text-[11px] font-normal text-red-600">{error}</span>}</label>}
 
+function intValue(value: string): number {
+  return value.trim() === "" ? 0 : Number(value);
+}
+
+export default function Page() {
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Plan | null>(null);
+  const [form, setForm] = useState<FormState>(emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Plan | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKind, setBusyKind] = useState<"toggle" | "delete" | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setPlans(await apiRequest<Plan[]>("admin/plans"));
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not load pricing plans"));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Intentional request effect; load owns and finalizes its pending state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  function openCreate() {
+    setEditing(null);
+    setForm(emptyForm);
+    setFormOpen(true);
+    setError("");
+  }
+
+  function openEdit(plan: Plan) {
+    setEditing(plan);
+    setForm(toForm(plan));
+    setFormOpen(true);
+    setError("");
+  }
+
+  function updateFeature(index: number, key: keyof FeatureDraft, value: string) {
+    setForm((current) => ({
+      ...current,
+      features: current.features.map((feature, position) => (position === index ? { ...feature, [key]: value } : feature)),
+    }));
+  }
+
+  async function savePlan(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      const payload: Record<string, unknown> = {
+        name: form.name.trim(),
+        description: form.description.trim(),
+        monthlyAmount: Number(form.monthlyAmount),
+        currency: form.currency.toUpperCase(),
+        interval: form.interval,
+        trialDays: intValue(form.trialDays),
+        seatLimit: intValue(form.seatLimit),
+        maxConnectedAccounts: intValue(form.maxConnectedAccounts),
+        maxWebsites: intValue(form.maxWebsites),
+        analyticsHistoryDays: intValue(form.analyticsHistoryDays),
+        maxReportsPerMonth: intValue(form.maxReportsPerMonth),
+        maxAiRequestsPerMonth: intValue(form.maxAiRequestsPerMonth),
+        displayOrder: intValue(form.displayOrder),
+        isActive: form.isActive,
+        features: form.features
+          .filter((feature) => feature.key.trim() && feature.label.trim())
+          .map((feature) => ({
+            key: feature.key.trim(),
+            label: feature.label.trim(),
+            ...(feature.value.trim() ? { value: feature.value.trim() } : {}),
+          })),
+      };
+      if (form.annualAmount.trim() !== "") payload.annualAmount = Number(form.annualAmount);
+      if (!editing) payload.key = form.key.trim().toLowerCase();
+      if (editing) {
+        await apiRequest(`admin/plans/${editing.id}`, { method: "PATCH", body: payload });
+      } else {
+        await apiRequest("admin/plans", { method: "POST", body: payload });
+      }
+      setFormOpen(false);
+      setEditing(null);
+      setNotice(editing ? "Plan updated" : "Plan created");
+      await load();
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not save plan"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleActive(plan: Plan) {
+    setBusyId(plan.id);
+    setBusyKind("toggle");
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`admin/plans/${plan.id}`, { method: "PATCH", body: { isActive: !plan.isActive } });
+      setNotice(`${plan.name} ${plan.isActive ? "disabled" : "enabled"}`);
+      await load();
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not update plan status"));
+    } finally {
+      setBusyId(null);
+      setBusyKind(null);
+    }
+  }
+
+  async function removePlan() {
+    if (!deleteTarget) return;
+    setBusyId(deleteTarget.id);
+    setBusyKind("delete");
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`admin/plans/${deleteTarget.id}`, { method: "DELETE" });
+      setNotice(`${deleteTarget.name} deleted`);
+      setDeleteTarget(null);
+      await load();
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not delete plan"));
+      setDeleteTarget(null);
+    } finally {
+      setBusyId(null);
+      setBusyKind(null);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="mb-2 text-xs font-medium text-faint">Platform administration · Pricing plans</div>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Pricing plans</h1>
+          <p className="mt-1 text-sm text-muted">Manage the subscription catalog, prices, limits and included features.</p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => void load()}
+            disabled={loading}
+            aria-busy={loading}
+            className="rounded-xl border border-line bg-surface px-4 py-2.5 text-xs font-medium disabled:opacity-50"
+          >
+            {loading ? <LoadingLabel>Refreshing plans</LoadingLabel> : "Refresh"}
+          </button>
+          <button onClick={openCreate} className="rounded-xl bg-brand px-4 py-2.5 text-xs font-medium text-white">
+            New plan
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+      {error && !formOpen && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="rounded-lg border border-red-300 px-3 py-1 text-xs disabled:opacity-50"
+          >
+            {loading ? <LoadingLabel>Retrying</LoadingLabel> : "Retry"}
+          </button>
+        </div>
+      )}
+
+      {loading && plans.length === 0 ? (
+        <section className="rounded-2xl border border-line bg-surface">
+          <LoadingBlock label="Loading pricing plans" className="py-10" />
+        </section>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {plans.map((plan) => (
+            <article key={plan.id} className={`flex flex-col rounded-2xl border bg-surface p-5 ${plan.isActive ? "border-line" : "border-dashed border-line-strong opacity-80"}`}>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold">{plan.name}</h2>
+                    {!plan.isActive && <span className="rounded-full bg-sunken px-2 py-0.5 text-[10px] font-medium text-muted">Inactive</span>}
+                  </div>
+                  <p className="mt-0.5 font-mono text-[10px] text-faint">{plan.key}</p>
+                </div>
+                <span className="rounded-full bg-sunken px-2.5 py-1 text-[10px] font-medium text-muted">
+                  {plan.subscriptions} subscription{plan.subscriptions === 1 ? "" : "s"}
+                </span>
+              </div>
+              {plan.description && <p className="mt-2 text-xs leading-5 text-muted">{plan.description}</p>}
+              <div className="mt-4">
+                <span className="text-2xl font-bold">{formatMoney(plan.monthlyAmount, plan.currency)}</span>
+                <span className="ml-1 text-xs text-faint">/ month</span>
+                {plan.annualAmount !== null && (
+                  <p className="mt-1 text-xs text-muted">
+                    or {formatMoney(plan.annualAmount, plan.currency)} / year
+                    {plan.annualAmount !== null && plan.annualAmount < plan.monthlyAmount * 12 ? ` · save ${formatMoney(plan.monthlyAmount * 12 - plan.annualAmount, plan.currency)}` : ""}
+                  </p>
+                )}
+              </div>
+              <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-line pt-4 text-[11px]">
+                {[
+                  ["Billing interval", titleCase(plan.interval)],
+                  ["Trial days", plan.trialDays],
+                  ["Seats", plan.seatLimit === 0 ? "Unlimited" : plan.seatLimit],
+                  ["Connected accounts", plan.maxConnectedAccounts === 0 ? "Unlimited" : plan.maxConnectedAccounts],
+                  ["Websites", plan.maxWebsites === 0 ? "Unlimited" : plan.maxWebsites],
+                  ["Analytics history", plan.analyticsHistoryDays === 0 ? "Unlimited" : `${plan.analyticsHistoryDays} days`],
+                  ["Reports / month", plan.maxReportsPerMonth === 0 ? "Unlimited" : plan.maxReportsPerMonth],
+                  ["AI requests / month", plan.maxAiRequestsPerMonth === 0 ? "Unlimited" : plan.maxAiRequestsPerMonth],
+                ].map(([label, value]) => (
+                  <div key={String(label)}>
+                    <dt className="text-faint">{label}</dt>
+                    <dd className="mt-0.5 font-medium">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {plan.features.length > 0 && (
+                <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-4">
+                  {plan.features.map((feature) => (
+                    <span key={feature.key} title={feature.value ?? undefined} className="rounded-full bg-sunken px-2.5 py-1 text-[10px] text-muted">
+                      {feature.label}
+                      {feature.value ? `: ${feature.value}` : ""}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="mt-auto flex flex-wrap gap-2 pt-5">
+                <button onClick={() => openEdit(plan)} className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-sunken">
+                  Edit
+                </button>
+                <button
+                  onClick={() => void toggleActive(plan)}
+                  disabled={busyId === plan.id}
+                  aria-busy={busyId === plan.id && busyKind === "toggle"}
+                  className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-sunken disabled:opacity-50"
+                >
+                  {busyId === plan.id && busyKind === "toggle" ? (
+                    <LoadingLabel>Updating</LoadingLabel>
+                  ) : plan.isActive ? (
+                    "Disable"
+                  ) : (
+                    "Enable"
+                  )}
+                </button>
+                <button
+                  onClick={() => setDeleteTarget(plan)}
+                  disabled={busyId === plan.id}
+                  className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                >
+                  Delete
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {formOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 sm:p-8">
+          <form onSubmit={(event) => void savePlan(event)} className="w-full max-w-3xl rounded-2xl border border-line bg-surface shadow-2xl">
+            <div className="flex items-center justify-between border-b border-line p-5">
+              <h2 className="text-lg font-bold">{editing ? `Edit ${editing.name}` : "New pricing plan"}</h2>
+              <button type="button" onClick={() => setFormOpen(false)} className="rounded-lg border border-line px-3 py-1.5 text-xs hover:bg-sunken">
+                Close
+              </button>
+            </div>
+            <div className="max-h-[70vh] space-y-5 overflow-y-auto p-5">
+              {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">{error}</div>}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className={labelClass}>
+                  Plan key
+                  <input
+                    value={form.key}
+                    onChange={(event) => setForm({ ...form, key: event.target.value })}
+                    disabled={Boolean(editing)}
+                    required
+                    pattern="[a-z][a-z0-9-]{1,79}"
+                    placeholder="professional"
+                    className={`${field} disabled:opacity-60`}
+                  />
+                  <span className="mt-1 block text-[10px] text-faint">Lowercase letters, numbers and dashes; cannot change later.</span>
+                </label>
+                <label className={labelClass}>
+                  Display name
+                  <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required minLength={2} maxLength={120} className={field} />
+                </label>
+              </div>
+              <label className={labelClass}>
+                Description
+                <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows={2} maxLength={1000} className={field} />
+              </label>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <label className={labelClass}>
+                  Monthly amount
+                  <input type="number" min="0" step="0.01" value={form.monthlyAmount} onChange={(event) => setForm({ ...form, monthlyAmount: event.target.value })} required className={field} />
+                </label>
+                <label className={labelClass}>
+                  Annual amount
+                  <input type="number" min="0" step="0.01" value={form.annualAmount} onChange={(event) => setForm({ ...form, annualAmount: event.target.value })} placeholder="Optional" className={field} />
+                </label>
+                <label className={labelClass}>
+                  Currency
+                  <input value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value.toUpperCase() })} required minLength={3} maxLength={3} className={field} />
+                </label>
+                <label className={labelClass}>
+                  Billing interval
+                  <select value={form.interval} onChange={(event) => setForm({ ...form, interval: event.target.value as FormState["interval"] })} className={field}>
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="YEARLY">Yearly</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                {(
+                  [
+                    ["trialDays", "Trial days"],
+                    ["seatLimit", "Seat limit (0 = unlimited)"],
+                    ["maxConnectedAccounts", "Connected accounts"],
+                    ["maxWebsites", "Websites"],
+                    ["analyticsHistoryDays", "Analytics history (days)"],
+                    ["maxReportsPerMonth", "Reports / month"],
+                    ["maxAiRequestsPerMonth", "AI requests / month"],
+                    ["displayOrder", "Display order"],
+                  ] as [keyof FormState, string][]
+                ).map(([name, label]) => (
+                  <label key={name} className={labelClass}>
+                    {label}
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={form[name] as string}
+                      onChange={(event) => setForm({ ...form, [name]: event.target.value })}
+                      required
+                      className={field}
+                    />
+                  </label>
+                ))}
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} />
+                Active and available in the public catalog
+              </label>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold">Plan features</h3>
+                    <p className="text-[11px] text-faint">Displayed on the public pricing page.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, features: [...form.features, { key: "", label: "", value: "" }] })}
+                    className="rounded-lg border border-line px-3 py-1.5 text-xs hover:bg-sunken"
+                  >
+                    Add feature
+                  </button>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {form.features.length === 0 && <p className="rounded-xl border border-dashed border-line p-4 text-center text-xs text-faint">No features added.</p>}
+                  {form.features.map((feature, index) => (
+                    <div key={index} className="grid gap-2 rounded-xl border border-line bg-sunken/40 p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                      <input value={feature.key} onChange={(event) => updateFeature(index, "key", event.target.value)} placeholder="Key" className={field} />
+                      <input value={feature.label} onChange={(event) => updateFeature(index, "label", event.target.value)} placeholder="Label" className={field} />
+                      <input value={feature.value} onChange={(event) => updateFeature(index, "value", event.target.value)} placeholder="Value (optional)" className={field} />
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, features: form.features.filter((_, position) => position !== index) })}
+                        className="rounded-lg border border-red-200 px-3 py-2 text-xs text-red-700"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line p-5">
+              <button type="button" onClick={() => setFormOpen(false)} className="rounded-xl border border-line px-4 py-2.5 text-xs font-medium">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                aria-busy={saving}
+                className="rounded-xl bg-brand px-5 py-2.5 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {saving ? (
+                  <LoadingLabel>{editing ? "Saving changes" : "Creating plan"}</LoadingLabel>
+                ) : editing ? (
+                  "Save changes"
+                ) : (
+                  "Create plan"
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-2xl">
+            <h2 className="text-base font-bold">Delete {deleteTarget.name}?</h2>
+            <p className="mt-2 text-xs leading-5 text-muted">
+              This permanently removes the plan. Plans referenced by existing subscriptions cannot be deleted; disable them instead.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button onClick={() => setDeleteTarget(null)} className="rounded-xl border border-line px-4 py-2 text-xs font-medium">
+                Cancel
+              </button>
+              <button
+                onClick={() => void removePlan()}
+                disabled={busyId === deleteTarget.id}
+                aria-busy={busyId === deleteTarget.id && busyKind === "delete"}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {busyId === deleteTarget.id && busyKind === "delete" ? (
+                  <LoadingLabel>Deleting plan</LoadingLabel>
+                ) : (
+                  "Delete plan"
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

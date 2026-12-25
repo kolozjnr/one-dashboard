@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "api:types": "node scripts/generate-api-types.mjs"
   },
   "dependencies": {
     "@neon/config": "^1.14.18",
@@ -29,6 +30,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.5",
+    "openapi-typescript": "^7.13.0",
     "postcss": "^8.5.34",
     "tailwindcss": "^4",
     "typescript": "^5"

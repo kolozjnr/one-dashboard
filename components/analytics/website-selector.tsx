@@ -221,7 +221,7 @@ export function WebsiteSelector({
 
 /* ------------------------------------------------------------------ add modal */
 
-type ModalStep = "form" | "connecting" | "done";
+type ModalStep = "form" | "done";
 
 function AddWebsiteModal({
   open,
@@ -251,9 +251,8 @@ function AddWebsiteModal({
   };
 
   const close = (next: boolean) => {
-    if (!next && step === "connecting") return; // don't dismiss mid-handshake
     onOpenChange(next);
-    if (!next) window.setTimeout(reset, 200);
+    if (!next) reset();
   };
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -269,23 +268,15 @@ function AddWebsiteModal({
       return setError("This website is already connected.");
     }
     setError(null);
-
-    // Simulated registration + tracking connection handshake.
-    setStep("connecting");
-    window.setTimeout(() => {
-      setStep("done");
-      onAdd({
-        id: `site-${Date.now().toString(36)}`,
-        name: name.trim(),
-        url: url.trim().replace(/\/$/, ""),
-        platform: platform || "Other",
-        status,
-        addedAt: new Date().toISOString(),
-      });
-      window.setTimeout(() => {
-        close(false);
-      }, 900);
-    }, 1400);
+    onAdd({
+      id: `site-${Date.now().toString(36)}`,
+      name: name.trim(),
+      url: url.trim().replace(/\/$/, ""),
+      platform: platform || "Other",
+      status,
+      addedAt: new Date().toISOString(),
+    });
+    setStep("done");
   };
 
   return (
@@ -293,7 +284,7 @@ function AddWebsiteModal({
       open={open}
       onOpenChange={close}
       title="Add a website"
-      description="Register a new property and simulate its tracking connection."
+      description="Register a new property and connect its tracking."
       footer={
         step === "form" ? (
           <>
@@ -304,7 +295,11 @@ function AddWebsiteModal({
               Connect website
             </Button>
           </>
-        ) : undefined
+        ) : (
+          <Button variant="default" onClick={() => close(false)}>
+            Done
+          </Button>
+        )
       }
     >
       {step === "form" && (
@@ -379,14 +374,6 @@ function AddWebsiteModal({
             </p>
           )}
         </form>
-      )}
-
-      {step === "connecting" && (
-        <div className="flex flex-col items-center gap-3 py-6 text-center">
-          <span className="h-8 w-8 animate-spin rounded-full border-2 border-brand border-t-transparent" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink">Registering website…</p>
-          <p className="text-xs text-faint">Generating tracking ID and verifying the connection.</p>
-        </div>
       )}
 
       {step === "done" && (

@@ -1,51 +1,221 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import Chart from "chart.js/auto";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { apiRequest } from "@/lib/api-client";
+import { LoadingBlock, LoadingLabel } from "@/components/ui/metrispot-loader";
+import { errorMessage, formatDateTime, formatMoney, titleCase } from "@/lib/admin/display";
 
-type Period = "Today" | "Last 7 days" | "Last 30 days" | "Last 90 days" | "Custom range";
-const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const revenueSets: Record<string, number[]> = { Today: [2.1, 3.7, 2.8, 5.2, 4.1, 6.5, 5.7], "Last 7 days": [6.4, 8.1, 7.2, 11.5, 9.8, 13.2, 12.4], "Last 30 days": [21, 26, 24, 34, 31, 39, 45], "Last 90 days": [55, 62, 59, 78, 82, 96, 108], "Custom range": [18, 22, 20, 31, 29, 37, 43] };
+type RecentActivity = {
+  id: string;
+  actorId: string | null;
+  actorEmail: string | null;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  createdAt: string;
+};
 
-function ChartCard({ title, subtitle, children, className = "" }: { title: string; subtitle: string; children: React.ReactNode; className?: string }) { return <section className={`rounded-2xl border border-line bg-surface p-5 sm:p-6 ${className}`}><div className="mb-5"><h2 className="text-sm font-bold">{title}</h2><p className="mt-1 text-xs text-faint">{subtitle}</p></div>{children}</section>; }
+type Overview = {
+  registeredUsers: number;
+  subscribers: number;
+  activeSubscriptions: number;
+  pendingSubscriptions: number;
+  cancelledSubscriptions: number;
+  failedPayments: number;
+  connectedAccounts: number;
+  revenue: number;
+  grossRevenue: number;
+  refundedRevenue: number;
+  mrr: number;
+  arr: number;
+  recentActivities: RecentActivity[];
+};
 
-function LinePlot({ period, type = "revenue" }: { period: Period; type?: "revenue" | "growth" }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const values = useMemo(() => type === "revenue" ? revenueSets[period] : [12, 18, 16, 25, 23, 34, 42], [period, type]);
-  useEffect(() => { if (!canvas.current) return; const chart = new Chart(canvas.current, { type: "line", data: { labels, datasets: [{ label: type === "revenue" ? "Revenue" : "Subscribers", data: values, borderColor: type === "revenue" ? "#ff6847" : "#7964e8", backgroundColor: type === "revenue" ? "rgba(255,104,71,.12)" : "rgba(121,100,232,.12)", fill: true, tension: .38, borderWidth: 2.5, pointRadius: 3, pointBackgroundColor: type === "revenue" ? "#ff6847" : "#7964e8" }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { displayColors: false } }, scales: { x: { grid: { display: false }, border: { display: false }, ticks: { color: "#9299a7", font: { size: 10 } } }, y: { beginAtZero: true, grid: { color: "rgba(145,153,167,.12)" }, border: { display: false }, ticks: { color: "#9299a7", font: { size: 10 }, callback: (v) => type === "revenue" ? `$${v}k` : v } } } } }); return () => chart.destroy(); }, [values, type]);
-  return <div className="h-[230px]"><canvas ref={canvas}/></div>;
+function actionLabel(action: string): string {
+  return action
+    .replace(/[._]/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
-
-function Doughnut({ labels: chartLabels, data, colors, center }: { labels: string[]; data: number[]; colors: string[]; center?: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => { if (!canvas.current) return; const chart = new Chart(canvas.current, { type: "doughnut", data: { labels: chartLabels, datasets: [{ data, backgroundColor: colors, borderWidth: 0, hoverOffset: 4, spacing: 3 }] }, options: { responsive: true, maintainAspectRatio: false, cutout: "72%", plugins: { legend: { display: false } } } }); return () => chart.destroy(); }, [chartLabels, data, colors]);
-  return <div className="relative h-[190px] w-[190px]"><canvas ref={canvas}/>{center && <div className="pointer-events-none absolute inset-0 grid place-content-center text-center"><strong className="text-xl">{center}</strong><span className="text-[10px] text-faint">total</span></div>}</div>;
-}
-
-const activities = [
-  { kind: "Registration", title: "Olivia Martinez created an account", detail: "olivia@northstar.studio", time: "2 min ago", color: "bg-violet-100 text-violet-600", icon: "＋" },
-  { kind: "Payment", title: "Payment of $49.00 received", detail: "Acme Creative · Professional plan", time: "18 min ago", color: "bg-emerald-100 text-emerald-600", icon: "$" },
-  { kind: "Subscription", title: "New Professional subscription", detail: "Jordan Lee · Monthly", time: "41 min ago", color: "bg-blue-100 text-blue-600", icon: "↗" },
-  { kind: "Upgrade", title: "Plan upgraded to Enterprise", detail: "Brightside Media", time: "1 hr ago", color: "bg-amber-100 text-amber-600", icon: "↑" },
-  { kind: "Failed payment", title: "Payment attempt failed", detail: "Maya's Studio · Card declined", time: "2 hrs ago", color: "bg-rose-100 text-rose-600", icon: "!" },
-  { kind: "Integration", title: "Instagram account connected", detail: "Cedar House Social", time: "3 hrs ago", color: "bg-pink-100 text-pink-600", icon: "◎" },
-];
 
 export function AdminOverview() {
-  const [period, setPeriod] = useState<Period>("Last 30 days");
-  const [revenueView, setRevenueView] = useState("Daily");
-  const [activityFilter, setActivityFilter] = useState("All activity");
-  const kpis = [
-    ["Registered users", "24,892", "+12.8%", "♙", "from previous period", "violet"], ["Subscribers", "3,641", "+8.2%", "♧", "from previous period", "blue"], ["Active subscriptions", "3,284", "+6.4%", "↻", "from previous period", "emerald"], ["Pending subscriptions", "128", "+2.1%", "◷", "from previous period", "amber"], ["Total revenue", "$284,590", "+14.6%", "$", "from previous period", "orange"], ["Monthly recurring revenue", "$48,290", "+9.3%", "↗", "from previous period", "cyan"], ["Annual recurring revenue", "$579,480", "+9.3%", "▤", "from previous period", "indigo"], ["Failed payments", "37", "−4.2%", "!", "from previous period", "rose"], ["Cancelled subscriptions", "86", "−2.8%", "↙", "from previous period", "slate"], ["Connected social accounts", "12,486", "+18.1%", "◎", "from previous period", "pink"],
+  const [data, setData] = useState<Overview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const reload = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await apiRequest<Overview>("admin/dashboard/overview", { signal: controller.signal });
+      if (!controller.signal.aborted) setData(next);
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(errorMessage(cause, "Could not load the platform overview"));
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Intentional request effect; reload owns and finalizes its pending state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void reload();
+    return () => controllerRef.current?.abort();
+  }, [reload]);
+
+  if (!data) {
+    return (
+      <section className="space-y-4">
+        <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Platform overview</h1>
+        {error ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void reload()}
+              disabled={busy}
+              className="rounded-lg border border-red-300 px-3 py-1 text-xs disabled:opacity-50"
+            >
+              {busy ? <LoadingLabel>Retrying</LoadingLabel> : "Retry"}
+            </button>
+          </div>
+        ) : (
+          <LoadingBlock
+            label="Loading platform overview"
+            className="rounded-2xl border border-line bg-surface py-16"
+          />
+        )}
+      </section>
+    );
+  }
+
+  const activeRatio = data.subscribers > 0 ? Math.min(100, Math.round((data.activeSubscriptions / data.subscribers) * 100)) : 0;
+  const cards: [string, string, string][] = [
+    ["Registered users", String(data.registeredUsers), "Non-deleted user accounts"],
+    ["Subscriber workspaces", String(data.subscribers), "Non-deleted workspaces"],
+    ["Active subscriptions", String(data.activeSubscriptions), "Current billing period"],
+    ["Pending subscriptions", String(data.pendingSubscriptions), "Awaiting payment activation"],
+    ["Cancelled subscriptions", String(data.cancelledSubscriptions), "Historical cancellations"],
+    ["Failed payments", String(data.failedPayments), "Requires review"],
+    ["Connected accounts", String(data.connectedAccounts), "Linked social accounts"],
+    ["Net revenue", formatMoney(data.revenue, "USD"), `${formatMoney(data.grossRevenue, "USD")} gross`],
+    ["Refunded revenue", formatMoney(data.refundedRevenue, "USD"), "Processed refunds"],
+    ["Monthly recurring revenue", formatMoney(data.mrr, "USD"), "Active subscriptions, normalized monthly"],
+    ["Annual recurring revenue", formatMoney(data.arr, "USD"), "MRR × 12"],
+    ["Active subscription ratio", `${activeRatio}%`, "Active vs subscriber workspaces"],
   ];
-  const colors = ["#ff6847", "#8166e8", "#22b581", "#f2ae3c"];
-  const platformColors = ["#e85087", "#5488e8", "#202020", "#364152", "#ed554f", "#2876a7", "#bd4e5d", "#8a63cf", "#e89b38"];
-  const filteredActivities = activityFilter === "All activity" ? activities : activities.filter((activity) => activity.kind === activityFilter);
-  return <div className="space-y-7">
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><div className="mb-2 text-xs font-medium text-faint">Monday, November 16, 2026 <span className="mx-1.5">·</span> Platform overview</div><h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Good morning, Jordan <span>✦</span></h1><p className="mt-1 text-sm text-muted">Here’s what’s happening across Metrispot today.</p></div><div className="flex items-center gap-2"><label htmlFor="period" className="sr-only">Dashboard date range</label><select id="period" value={period} onChange={(e) => setPeriod(e.target.value as Period)} className="rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-semibold outline-none focus:border-brand">{["Today", "Last 7 days", "Last 30 days", "Last 90 days", "Custom range"].map((item) => <option key={item}>{item}</option>)}</select>{period === "Custom range" && <input type="date" aria-label="Custom date range start" className="rounded-xl border border-line bg-surface px-2 py-2 text-xs"/>}</div></div>
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">{kpis.map(([label, value, change, icon, caption, tone]) => <article key={label} className="rounded-2xl border border-line bg-surface p-4"><div className="flex items-center justify-between"><span className="text-xs font-medium text-muted">{label}</span><span className={`grid h-8 w-8 place-items-center rounded-xl bg-${tone}-50 text-sm text-${tone}-600`}>{icon}</span></div><div className="mt-3 text-[25px] font-bold tracking-tight">{value}</div><div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]"><span className={`font-semibold ${change.startsWith("−") ? "text-emerald-600" : "text-emerald-600"}`}>↗ {change}</span><span className="text-faint">{caption}</span></div></article>)}</div>
-    <div className="grid gap-4 xl:grid-cols-[1.65fr_1fr]"><ChartCard title="Revenue overview" subtitle="Revenue performance over time" ><div className="mb-3 flex items-center justify-between"><div className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-brand"/>Gross revenue <strong className="ml-1">$48,290</strong><span className="font-semibold text-emerald-600">+14.6%</span></div><select value={revenueView} onChange={(e) => setRevenueView(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-[11px]"><option>Daily</option><option>Weekly</option><option>Monthly</option></select></div><LinePlot period={period}/></ChartCard><ChartCard title="Subscriber growth" subtitle={`New subscribers · ${period.toLowerCase()}`}><div className="mb-3 flex items-baseline gap-2"><strong className="text-2xl">+248</strong><span className="text-xs font-semibold text-emerald-600">↑ 8.2%</span></div><LinePlot period={period} type="growth"/></ChartCard></div>
-    <div className="grid gap-4 xl:grid-cols-3"><ChartCard title="Subscription distribution" subtitle="Subscribers by plan"><div className="flex flex-col items-center gap-5 sm:flex-row sm:justify-around"><Doughnut labels={["Free", "Starter", "Professional", "Enterprise"]} data={[34, 27, 29, 10]} colors={colors} center="3,641"/><div className="w-full space-y-3">{[["Free", "1,238", "34%"], ["Starter", "983", "27%"], ["Professional", "1,056", "29%"], ["Enterprise", "364", "10%"]].map((row, i) => <div key={row[0]} className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: colors[i] }}/><span className="flex-1 text-muted">{row[0]}</span><strong>{row[1]}</strong><span className="w-8 text-right text-faint">{row[2]}</span></div>)}</div></div></ChartCard><ChartCard title="Payment status" subtitle="Payment activity for selected period"><div className="flex flex-col items-center gap-5 sm:flex-row sm:justify-around"><Doughnut labels={["Successful", "Pending", "Failed", "Refunded"]} data={[82, 8, 7, 3]} colors={["#22b581", "#f2ae3c", "#f06470", "#98a1af"]} center="4,892"/><div className="w-full space-y-3">{[["Successful", "4,011", "82%", "#22b581"], ["Pending", "391", "8%", "#f2ae3c"], ["Failed", "343", "7%", "#f06470"], ["Refunded", "147", "3%", "#98a1af"]].map((row) => <div key={row[0]} className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: row[3] }}/><span className="flex-1 text-muted">{row[0]}</span><strong>{row[1]}</strong><span className="w-8 text-right text-faint">{row[2]}</span></div>)}</div></div></ChartCard><ChartCard title="Social platform distribution" subtitle="Connected accounts across platforms"><div className="flex flex-col items-center gap-5 sm:flex-row sm:justify-around"><Doughnut labels={["Instagram", "Facebook", "TikTok", "X", "YouTube", "LinkedIn", "Pinterest", "Threads", "Snapchat"]} data={[24, 19, 16, 10, 9, 8, 6, 5, 3]} colors={platformColors} center="12,486"/><div className="grid w-full grid-cols-2 gap-x-3 gap-y-2">{[["Instagram", "2,996"], ["Facebook", "2,372"], ["TikTok", "1,998"], ["X", "1,248"], ["YouTube", "1,124"], ["LinkedIn", "999"], ["Pinterest", "749"], ["Threads", "625"], ["Snapchat", "375"]].map((row, i) => <div key={row[0]} className="flex items-center gap-1.5 text-[10px]"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: platformColors[i] }}/><span className="truncate text-muted">{row[0]}</span><strong className="ml-auto">{row[1]}</strong></div>)}</div></div></ChartCard></div>
-    <ChartCard title="Recent activity" subtitle="The latest platform events"><div className="mb-2 flex items-center justify-between"><span className="text-xs text-faint">Showing {filteredActivities.length} events</span><select value={activityFilter} onChange={(e) => setActivityFilter(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-[11px]"><option>All activity</option>{["Registration", "Payment", "Subscription", "Upgrade", "Failed payment", "Integration"].map((x) => <option key={x}>{x}</option>)}</select></div><div className="divide-y divide-line">{filteredActivities.map((a) => <div key={a.title} className="flex items-center gap-3 py-3"><span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-sm font-bold ${a.color}`}>{a.icon}</span><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{a.title}</p><p className="mt-0.5 truncate text-[11px] text-faint">{a.detail}</p></div><span className="hidden rounded-full bg-sunken px-2.5 py-1 text-[10px] text-muted sm:block">{a.kind}</span><time className="whitespace-nowrap text-[10px] text-faint">{a.time}</time></div>)}</div></ChartCard>
-  </div>;
+
+  return (
+    <div className="space-y-7">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="mb-2 text-xs font-medium text-faint">Platform administration · Overview</div>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">Platform overview</h1>
+          <p className="mt-1 text-sm text-muted">Live snapshot of accounts, subscriptions, revenue and recent administrative activity.</p>
+        </div>
+        <button
+          onClick={() => void reload()}
+          disabled={busy}
+          aria-busy={busy}
+          className="rounded-xl border border-line bg-surface px-4 py-2.5 text-xs font-medium disabled:opacity-50"
+        >
+          {busy ? <LoadingLabel>Refreshing overview</LoadingLabel> : "Refresh"}
+        </button>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map(([label, value, detail]) => (
+          <article key={label} className="rounded-2xl border border-line bg-surface p-4">
+            <span className="text-xs font-medium text-muted">{label}</span>
+            <strong className="mt-2 block text-[25px] font-bold tracking-tight">{value}</strong>
+            <span className="mt-1 block text-[10px] text-faint">{detail}</span>
+          </article>
+        ))}
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-[1.1fr_1fr]">
+        <section className="rounded-2xl border border-line bg-surface p-5">
+          <h2 className="text-sm font-bold">Subscription health</h2>
+          <p className="mt-1 text-xs text-faint">Counts come from persisted subscription rows.</p>
+          <div className="mt-5 space-y-4">
+            {[
+              ["Active", data.activeSubscriptions, "bg-emerald-500"],
+              ["Pending", data.pendingSubscriptions, "bg-amber-500"],
+              ["Cancelled", data.cancelledSubscriptions, "bg-rose-500"],
+            ].map(([label, count, color]) => {
+              const total = Math.max(1, data.activeSubscriptions + data.pendingSubscriptions + data.cancelledSubscriptions);
+              const pct = Math.round((Number(count) / total) * 100);
+              return (
+                <div key={String(label)}>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <span className="text-muted">{label}</span>
+                    <strong>{count} ({pct}%)</strong>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-sunken">
+                    <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-5 grid grid-cols-2 gap-3 border-t border-line pt-4 text-xs">
+            <div className="rounded-xl bg-sunken p-3">
+              <span className="block text-faint">Gross revenue</span>
+              <strong className="mt-1 block text-base">{formatMoney(data.grossRevenue, "USD")}</strong>
+            </div>
+            <div className="rounded-xl bg-sunken p-3">
+              <span className="block text-faint">Refunded</span>
+              <strong className="mt-1 block text-base">{formatMoney(data.refundedRevenue, "USD")}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-line bg-surface p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold">Recent administrative activity</h2>
+              <p className="mt-1 text-xs text-faint">The latest 10 audit entries.</p>
+            </div>
+            <Link href="/admin/activity-logs" className="rounded-lg border border-line px-3 py-1.5 text-[11px] hover:bg-sunken">
+              View all
+            </Link>
+          </div>
+          <div className="mt-4 divide-y divide-line">
+            {data.recentActivities.length === 0 && <p className="py-6 text-center text-xs text-muted">No audit activity recorded yet.</p>}
+            {data.recentActivities.map((activity) => (
+              <div key={activity.id} className="flex items-start gap-3 py-3 first:pt-0">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-brand" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold">{actionLabel(activity.action)}</p>
+                  <p className="mt-0.5 truncate text-[11px] text-faint">
+                    {activity.actorEmail ?? "System"} · {titleCase(activity.targetType)}
+                    {activity.workspaceName ? ` · ${activity.workspaceName}` : ""}
+                    {activity.targetId ? ` · ${activity.targetId}` : ""}
+                  </p>
+                </div>
+                <time className="whitespace-nowrap text-[10px] text-faint">{formatDateTime(activity.createdAt)}</time>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
 }

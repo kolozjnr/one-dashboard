@@ -161,10 +161,14 @@ export function isSocialProduct(value: string | null | undefined): value is Soci
   );
 }
 
-async function currentWorkspaceId(): Promise<string> {
+async function currentWorkspaceId(signal?: AbortSignal): Promise<string> {
   let id = workspaceService.getId();
   if (!id) {
-    await workspaceService.initialize().catch(() => undefined);
+    try {
+      await workspaceService.initialize(signal);
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+    }
     id = workspaceService.getId();
   }
   if (!id) throw new Error("Select a workspace before connecting an account.");
@@ -180,12 +184,14 @@ export async function startSocialAuthorization(
     includeActivity?: boolean;
     selectAccounts?: boolean;
   } = {},
+  signal?: AbortSignal,
 ): Promise<string> {
-  const workspaceId = await currentWorkspaceId();
+  const workspaceId = await currentWorkspaceId(signal);
   const result = await apiRequest<{ url: string; product: SocialProduct; scopes: string[] }>(
     `workspaces/${workspaceId}/integrations/authorize`,
     {
       method: "POST",
+      signal,
       body: {
         product,
         ...(options.includeRevenue ? { includeRevenue: true } : {}),
@@ -198,25 +204,26 @@ export async function startSocialAuthorization(
   return result.url;
 }
 
-export async function listSocialConnections(): Promise<{
+export async function listSocialConnections(signal?: AbortSignal): Promise<{
   accounts: SocialAccountSummary[];
   available: SocialAvailableProduct[];
   usage: SocialConnectionUsage;
   permissions: string[];
 }> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations`);
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations`, { signal });
 }
 
 /** Pending discovery produced by the OAuth callback, with safe account metadata only. */
-export async function getSocialSelection(selectionId: string): Promise<SocialSelection> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations/selections/${selectionId}`);
+export async function getSocialSelection(selectionId: string, signal?: AbortSignal): Promise<SocialSelection> {
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations/selections/${selectionId}`, { signal });
 }
 
 export async function connectSocialSelection(
   selectionId: string,
   providerAccountIds: string[],
+  signal?: AbortSignal,
 ): Promise<{
   id: string;
   status: string;
@@ -226,51 +233,54 @@ export async function connectSocialSelection(
   updated: number;
   accounts: SocialAccountSummary[];
 }> {
-  const workspaceId = await currentWorkspaceId();
+  const workspaceId = await currentWorkspaceId(signal);
   return apiRequest(`workspaces/${workspaceId}/integrations/selections/${selectionId}/connect`, {
     method: "POST",
+    signal,
     body: { providerAccountIds },
   });
 }
 
-export async function cancelSocialSelection(selectionId: string): Promise<{ id: string; status: string }> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations/selections/${selectionId}/cancel`, { method: "POST" });
+export async function cancelSocialSelection(selectionId: string, signal?: AbortSignal): Promise<{ id: string; status: string }> {
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations/selections/${selectionId}/cancel`, { method: "POST", signal });
 }
 
-export async function getSocialAccount(accountId: string): Promise<SocialAccountDetail> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}`);
+export async function getSocialAccount(accountId: string, signal?: AbortSignal): Promise<SocialAccountDetail> {
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}`, { signal });
 }
 
 export async function renameSocialConnection(
   accountId: string,
   displayName: string,
+  signal?: AbortSignal,
 ): Promise<SocialAccountSummary> {
-  const workspaceId = await currentWorkspaceId();
+  const workspaceId = await currentWorkspaceId(signal);
   return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}`, {
     method: "PATCH",
+    signal,
     body: { displayName },
   });
 }
 
-export async function refreshSocialConnection(accountId: string): Promise<{
+export async function refreshSocialConnection(accountId: string, signal?: AbortSignal): Promise<{
   id: string;
   status: string;
   tokenRotated: boolean;
   credentialsExpiresAt: string | null;
   message: string;
 }> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}/refresh`, { method: "POST" });
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}/refresh`, { method: "POST", signal });
 }
 
 /** Starts the provider dialog again for the SAME account; returns its URL. */
-export async function reconnectSocialConnection(accountId: string): Promise<string> {
-  const workspaceId = await currentWorkspaceId();
+export async function reconnectSocialConnection(accountId: string, signal?: AbortSignal): Promise<string> {
+  const workspaceId = await currentWorkspaceId(signal);
   const result = await apiRequest<{ url: string }>(
     `workspaces/${workspaceId}/integrations/${accountId}/reconnect`,
-    { method: "POST" },
+    { method: "POST", signal },
   );
   return result.url;
 }
@@ -297,23 +307,25 @@ export async function syncSocialInsights(
   accountId: string,
   since: string,
   until: string,
+  signal?: AbortSignal,
 ): Promise<SocialInsights> {
-  const workspaceId = await currentWorkspaceId();
+  const workspaceId = await currentWorkspaceId(signal);
   const query = new URLSearchParams({ since, until });
   return apiRequest(
     `workspaces/${workspaceId}/integrations/${accountId}/insights?${query.toString()}`,
+    { signal },
   );
 }
 
-export async function disconnectSocialConnection(accountId: string): Promise<{
+export async function disconnectSocialConnection(accountId: string, signal?: AbortSignal): Promise<{
   id: string;
   status: string;
   revocation: "revoked" | "unsupported" | "failed";
   canceledSyncJobs: number;
   preservedSnapshots: number;
 }> {
-  const workspaceId = await currentWorkspaceId();
-  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}/disconnect`, { method: "POST" });
+  const workspaceId = await currentWorkspaceId(signal);
+  return apiRequest(`workspaces/${workspaceId}/integrations/${accountId}/disconnect`, { method: "POST", signal });
 }
 
 /** Query keys the callback routes append to /connection; cleared after reading. */

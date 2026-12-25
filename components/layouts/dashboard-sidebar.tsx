@@ -2,8 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useAuthUser } from "@/components/auth/auth-user-provider";
 import { BrandLogo } from "@/components/brand-logo";
+import { Skeleton } from "@/components/ui/skeleton";
+import { UserAvatar } from "@/components/ui/user-avatar";
 import { logout } from "@/lib/auth";
+import { authUserDisplayName } from "@/lib/auth-user";
 import { PinnableMenuItem } from "@/components/navigation/pinnable-menu-item";
 import { readPinnedItems, writePinnedItems } from "@/lib/navigation/pins";
 
@@ -47,8 +51,13 @@ const cogPaths = [
 export function DashboardSidebar() {
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState<string[]>([]);
+  const { user, loading: userLoading, error: userError, refresh: refreshUser } = useAuthUser();
+  const displayName = user ? authUserDisplayName(user) : "";
 
-  useEffect(() => setPinned(readPinnedItems("dashboard")), []);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPinned(readPinnedItems("dashboard"));
+  }, []);
 
   const togglePin = (href: string) => setPinned((current) => {
     const next = current.includes(href) ? current.filter((item) => item !== href) : [...current, href];
@@ -304,25 +313,47 @@ export function DashboardSidebar() {
 
           {/* User Profile */}
           <div className="px-6 py-4 mt-4">
-            <Link href="/profile">
-              <div className="flex items-center">
-                <div>
-                  {/* Reference: alt text is "Profile photo" (kept faithful) */}
-                  <img
-                    src="/images/adewale.png"
-                    alt="Profile photo"
-                    className="h-8 w-8 rounded-full bg-sunken dark:bg-gray-700"
-                  />
+            {user ? (
+              <Link
+                href="/profile"
+                onClick={() => setOpen(false)}
+                className="flex items-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+              >
+                <UserAvatar
+                  name={displayName}
+                  email={user.email}
+                  src={user.profile?.avatarUrl}
+                  size="md"
+                  decorative
+                />
+                <div className="ml-3 min-w-0">
+                  <p className="truncate text-sm font-medium">{displayName}</p>
+                  <p className="truncate text-xs text-faint dark:text-gray-500">{user.email}</p>
                 </div>
-
-                <div className="ml-3">
-                  <p className="text-sm font-medium">johnmarvel</p>
-                  <p className="text-xs text-faint dark:text-gray-500">
-                    johnmarvel@gmail.com
-                  </p>
-                </div>
+              </Link>
+            ) : userError ? (
+              <div role="alert" className="text-xs text-faint">
+                <p className="font-medium text-ink">Account unavailable</p>
+                <button
+                  type="button"
+                  onClick={refreshUser}
+                  className="mt-1 text-brand underline"
+                >
+                  Retry
+                </button>
               </div>
-            </Link>
+            ) : (
+              <div aria-busy="true" className="flex items-center">
+                <Skeleton className="h-8 w-8 rounded-full" />
+                <div className="ml-3 min-w-0 flex-1">
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="mt-1.5 h-2.5 w-36" />
+                </div>
+                <span className="sr-only">
+                  {userLoading ? "Loading account details" : "Account details unavailable"}
+                </span>
+              </div>
+            )}
           </div>
         </nav>
       </div>

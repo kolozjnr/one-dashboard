@@ -16,7 +16,7 @@ import {
   YAxis,
 } from "recharts";
 import { useAnalytics } from "./analytics-context";
-import { EmptyState, SectionCard } from "./states";
+import { AreaChartSkeleton, BarChartSkeleton, EmptyState, LineChartSkeleton, SectionCard } from "./states";
 import { defaultInterval } from "@/lib/analytics/date-ranges";
 import { formatCompact, formatMetricValue } from "@/lib/analytics/format";
 import { buildChartSeries } from "@/lib/analytics/mock-data";
@@ -277,7 +277,7 @@ export function AnalyticsChart() {
       }
     >
       {loading ? (
-        <div className="h-[300px] w-full animate-pulse rounded-md bg-sunken" />
+        chartType === "bar" ? <BarChartSkeleton height="h-[300px]" /> : chartType === "line" ? <LineChartSkeleton height="h-[300px]" /> : <AreaChartSkeleton height="h-[300px]" />
       ) : series.length === 0 ? (
         <EmptyState
           title="No data for this metric"

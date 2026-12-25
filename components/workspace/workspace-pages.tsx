@@ -1,19 +1,43 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
 import { Fragment, useSyncExternalStore, useState, useEffect, type FormEvent, type ReactNode } from "react";
+import { useAuthUser } from "@/components/auth/auth-user-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LoadingLabel } from "@/components/ui/metrispot-loader";
 import { Modal } from "@/components/ui/modal";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { authUserDisplayName } from "@/lib/auth-user";
 import { initialWorkspace, ownerOnlyPermissions, permissionCategories } from "@/lib/workspace/mock-data";
 import { workspaceService } from "@/lib/workspace/service";
 import type { WorkspaceMember, WorkspaceRole } from "@/lib/workspace/types";
 
 function useWorkspace() {
+  const { user } = useAuthUser();
   const value = useSyncExternalStore(workspaceService.subscribe, workspaceService.getSnapshot, () => initialWorkspace);
-  useEffect(() => { void workspaceService.initialize().catch(() => undefined); }, []);
-  return value;
+  useEffect(() => {
+    const controller = new AbortController();
+    void workspaceService.initialize(controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  if (!user || workspaceService.getId()) return value;
+  const displayName = authUserDisplayName(user);
+  return {
+    ...value,
+    ownerName: displayName,
+    ownerEmail: user.email,
+    members: value.members.map((member) =>
+      member.role === "Owner"
+        ? { ...member, name: displayName, email: user.email }
+        : member,
+    ),
+    activity: value.activity.map((item) =>
+      item.actor === value.ownerName || item.actor === "Workspace owner"
+        ? { ...item, actor: displayName }
+        : item,
+    ),
+  };
 }
 
 function Card({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
@@ -114,28 +138,38 @@ export function WorkspaceRolesPage() {
   const [roleDescription, setRoleDescription] = useState("");
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([]);
   const [message, setMessage] = useState("");
+  const [savingRole, setSavingRole] = useState(false);
   const [confirm, setConfirm] = useState<{ title: string; description: string; action: () => void } | null>(null);
   const roles = workspaceService.getRoles();
   void revision;
+  const permissionKeys: Record<string, string> = {
+    "View dashboard": "dashboard.view", "View analytics": "analytics.view", "Compare platforms": "analytics.compare", "Export analytics": "analytics.export",
+    "View connected accounts": "integrations.view", "Connect social accounts": "integrations.connect", "Disconnect social accounts": "integrations.disconnect", "Manage account settings": "integrations.manage",
+    "View reports": "reports.view", "Create reports": "reports.create", "Export reports": "reports.export", "Delete reports": "reports.delete",
+    "View team members": "team.view", "Invite team members": "team.invite", "Manage team roles": "team.manage", "Remove team members": "team.remove",
+    "View workspace settings": "workspace.view", "Edit workspace settings": "workspace.update", "Manage billing": "workspace.billing", "Manage subscription": "workspace.billing",
+  };
   const permissionList = permissionCategories.flatMap((category) => [...category.permissions]);
-  function createRole(event: FormEvent<HTMLFormElement>) {
+  async function createRole(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const saveRole = () => {
+    const saveRole = async () => {
+      setSavingRole(true);
       try {
-      workspaceService.createRole(roleName, roleDescription, selectedPermissions);
-      setRoleName(""); setRoleDescription(""); setSelectedPermissions([]); setMessage("Custom role created in frontend state."); setRevision((value) => value + 1);
+        await workspaceService.createRole(roleName, roleDescription, selectedPermissions.map((permission) => permissionKeys[permission] ?? permission));
+        setRoleName(""); setRoleDescription(""); setSelectedPermissions([]); setMessage("Custom role created."); setRevision((value) => value + 1);
       } catch (error) { setMessage(error instanceof Error ? error.message : "Could not create role."); }
+      finally { setSavingRole(false); }
     };
     const important = selectedPermissions.filter((permission) => ["Disconnect social accounts", "Delete reports", "Invite team members", "Manage team roles", "Remove team members", "Edit workspace settings"].includes(permission));
     if (important.length > 0) {
-      setConfirm({ title: "Create role with elevated permissions?", description: `This role will be able to: ${important.join(", ")}. Review the role carefully before assigning it.`, action: saveRole });
+      setConfirm({ title: "Create role with elevated permissions?", description: `This role will be able to: ${important.join(", ")}. Review the role carefully before assigning it.`, action: () => { void saveRole(); } });
       return;
     }
-    saveRole();
+    await saveRole();
   }
-  return <div className="space-y-5"><div><h2 className="text-lg font-semibold text-ink">Roles & Permissions</h2><p className="mt-1 text-sm text-faint">Review the permission matrix and define access for each team role.</p></div><Card title="Permission matrix"><Table><TableHeader><TableRow><TableHead className="sticky left-0 z-10 bg-surface">Permission</TableHead>{roles.map((role) => <TableHead key={role.role} className="min-w-28 text-center">{role.role}<span className="mt-1 block text-[10px] font-normal">{workspace.members.filter((member) => member.role === role.role).length} users</span></TableHead>)}</TableRow></TableHeader><TableBody>{permissionCategories.map((category) => <Fragment key={category.name}><TableRow className="bg-sunken/60"><TableCell colSpan={roles.length + 1} className="py-2 text-xs font-semibold uppercase tracking-wide text-faint">{category.name}</TableCell></TableRow>{category.permissions.map((permission) => <TableRow key={permission}><TableCell className="whitespace-nowrap">{permission}{ownerOnlyPermissions.includes(permission) && <span className="ml-2 text-[10px] text-faint">Owner only</span>}</TableCell>{roles.map((role) => <TableCell key={`${permission}-${role.role}`} className="text-center">{role.permissions.includes(permission) ? <span aria-label={`${role.role} can ${permission}`} className="font-semibold text-brand">✓</span> : <span aria-label={`${role.role} cannot ${permission}`} className="text-ghost">—</span>}</TableCell>)}</TableRow>)}</Fragment>)}</TableBody></Table><p className="mt-3 text-xs text-faint">Permissions describe frontend access levels. Enforcement requires a backend authorization layer.</p></Card>
-    <Card title="Role descriptions"><div className="grid gap-3 md:grid-cols-2">{roles.map((role) => <div key={role.role} className="rounded-lg border border-line p-3"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-ink">{role.role}</h3><Badge variant="outline">{workspace.members.filter((member) => member.role === role.role).length} users</Badge></div><p className="mt-1 text-sm text-faint">{role.description}</p>{role.custom && <p className="mt-2 text-xs text-faint">Custom role · stored in frontend memory</p>}</div>)}</div></Card>
-    <Card title="Create a custom role"><form onSubmit={createRole} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium text-muted">Role name<input required value={roleName} onChange={(event) => setRoleName(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink" placeholder="Campaign Manager"/></label><label className="text-sm font-medium text-muted">Description<input value={roleDescription} onChange={(event) => setRoleDescription(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink" placeholder="Describe this role's access"/></label></div><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{permissionList.map((permission) => <label key={permission} className={`flex items-center gap-2 text-sm ${ownerOnlyPermissions.includes(permission) ? "text-faint" : "text-muted"}`}><input type="checkbox" disabled={ownerOnlyPermissions.includes(permission)} checked={selectedPermissions.includes(permission)} onChange={(event) => setSelectedPermissions((current) => event.target.checked ? [...current, permission] : current.filter((item) => item !== permission))}/>{permission}{ownerOnlyPermissions.includes(permission) && <span className="text-xs">Owner only</span>}</label>)}</div><Button type="submit">Create custom role</Button>{message && <p role="status" className="text-sm text-muted">{message}</p>}</form></Card>
+  return <div className="space-y-5"><div><h2 className="text-lg font-semibold text-ink">Roles & Permissions</h2><p className="mt-1 text-sm text-faint">Review the permission matrix and define access for each team role.</p></div><Card title="Permission matrix"><Table><TableHeader><TableRow><TableHead className="sticky left-0 z-10 bg-surface">Permission</TableHead>{roles.map((role) => <TableHead key={role.role} className="min-w-28 text-center">{role.role}<span className="mt-1 block text-[10px] font-normal">{workspace.members.filter((member) => member.role === role.role).length} users</span></TableHead>)}</TableRow></TableHeader><TableBody>{permissionCategories.map((category) => <Fragment key={category.name}><TableRow className="bg-sunken/60"><TableCell colSpan={roles.length + 1} className="py-2 text-xs font-semibold uppercase tracking-wide text-faint">{category.name}</TableCell></TableRow>{category.permissions.map((permission) => <TableRow key={permission}><TableCell className="whitespace-nowrap">{permission}{ownerOnlyPermissions.includes(permission) && <span className="ml-2 text-[10px] text-faint">Owner only</span>}</TableCell>{roles.map((role) => <TableCell key={`${permission}-${role.role}`} className="text-center">{(role.permissions.includes(permissionKeys[permission] ?? permission) || role.permissions.includes(permission)) ? <span aria-label={`${role.role} can ${permission}`} className="font-semibold text-brand">✓</span> : <span aria-label={`${role.role} cannot ${permission}`} className="text-ghost">—</span>}</TableCell>)}</TableRow>)}</Fragment>)}</TableBody></Table><p className="mt-3 text-xs text-faint">Workspace role permissions are enforced by the backend.</p></Card>
+    <Card title="Role descriptions"><div className="grid gap-3 md:grid-cols-2">{roles.map((role) => <div key={role.role} className="rounded-lg border border-line p-3"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-ink">{role.role}</h3><Badge variant="outline">{workspace.members.filter((member) => member.role === role.role).length} users</Badge></div><p className="mt-1 text-sm text-faint">{role.description}</p>{role.custom && <p className="mt-2 text-xs text-faint">Custom role · managed by this workspace</p>}</div>)}</div></Card>
+    <Card title="Create a custom role"><form onSubmit={createRole} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium text-muted">Role name<input required value={roleName} onChange={(event) => setRoleName(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink" placeholder="Campaign Manager"/></label><label className="text-sm font-medium text-muted">Description<input value={roleDescription} onChange={(event) => setRoleDescription(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink" placeholder="Describe this role's access"/></label></div><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{permissionList.map((permission) => <label key={permission} className={`flex items-center gap-2 text-sm ${ownerOnlyPermissions.includes(permission) ? "text-faint" : "text-muted"}`}><input type="checkbox" disabled={ownerOnlyPermissions.includes(permission)} checked={selectedPermissions.includes(permission)} onChange={(event) => setSelectedPermissions((current) => event.target.checked ? [...current, permission] : current.filter((item) => item !== permission))}/>{permission}{ownerOnlyPermissions.includes(permission) && <span className="text-xs">Owner only</span>}</label>)}</div><Button type="submit" disabled={savingRole} aria-busy={savingRole}>{savingRole ? <LoadingLabel>Creating role</LoadingLabel> : "Create custom role"}</Button>{message && <p role="status" className="text-sm text-muted">{message}</p>}</form></Card>
     <p className="text-xs text-faint">Owner-only billing and subscription permissions cannot be assigned to ordinary or custom roles.</p>{confirm && <ConfirmDialog title={confirm.title} description={confirm.description} confirmLabel="Create role" onClose={() => setConfirm(null)} onConfirm={() => { confirm.action(); setConfirm(null); }}/>}</div>;
 }
 
@@ -173,14 +207,14 @@ export function WorkspaceActivityPage() {
   const pageSize = 6;
   const records: ActivityRecord[] = [
     { id: "a1", activity: "Social account connected", user: "Ada Okafor", description: "Connected Instagram · @metrispot", date: "2025-05-19T10:32:00", status: "Completed" },
-    { id: "a2", activity: "Member invited", user: "John Marvel", description: "Invited Nia Campbell as Analyst", date: "2025-05-18T15:10:00", status: "Completed" },
+    { id: "a2", activity: "Member invited", user: workspace.ownerName, description: "Invited Nia Campbell as Analyst", date: "2025-05-18T15:10:00", status: "Completed" },
     { id: "a3", activity: "Report generated", user: "Sam Williams", description: "Generated April performance summary", date: "2025-05-18T12:45:00", status: "Completed" },
-    { id: "a4", activity: "Dashboard settings updated", user: "John Marvel", description: "Updated dashboard preferences", date: "2025-05-16T09:20:00", status: "Completed" },
-    { id: "a5", activity: "Role changed", user: "John Marvel", description: "Changed Tobi Adebayo to Viewer", date: "2025-05-14T14:05:00", status: "Completed" },
+    { id: "a4", activity: "Dashboard settings updated", user: workspace.ownerName, description: "Updated dashboard preferences", date: "2025-05-16T09:20:00", status: "Completed" },
+    { id: "a5", activity: "Role changed", user: workspace.ownerName, description: "Changed Tobi Adebayo to Viewer", date: "2025-05-14T14:05:00", status: "Completed" },
     { id: "a6", activity: "Invitation accepted", user: "Lena Park", description: "Accepted workspace invitation as Viewer", date: "2025-05-12T11:18:00", status: "Completed" },
     { id: "a7", activity: "Social account disconnected", user: "Ada Okafor", description: "Disconnected X · @metrispot", date: "2025-05-09T16:40:00", status: "Completed" },
-    { id: "a8", activity: "Workspace details changed", user: "John Marvel", description: "Updated workspace description", date: "2025-05-06T08:55:00", status: "Completed" },
-    { id: "a9", activity: "Member invited", user: "John Marvel", description: "Invited Omar Yusuf as Editor", date: "2025-05-03T13:30:00", status: "Pending" },
+    { id: "a8", activity: "Workspace details changed", user: workspace.ownerName, description: "Updated workspace description", date: "2025-05-06T08:55:00", status: "Completed" },
+    { id: "a9", activity: "Member invited", user: workspace.ownerName, description: "Invited Omar Yusuf as Editor", date: "2025-05-03T13:30:00", status: "Pending" },
     { id: "a10", activity: "Report generated", user: "Sam Williams", description: "Generated weekly audience report", date: "2025-04-30T10:12:00", status: "Completed" },
   ];
   const types = [...new Set(records.map((item) => item.activity))];

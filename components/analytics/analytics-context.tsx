@@ -4,7 +4,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -34,28 +33,13 @@ interface AnalyticsContextValue {
 
 const AnalyticsContext = createContext<AnalyticsContextValue | null>(null);
 
-/** Simulated latency between a filter change and fresh mock data. */
-const FETCH_MS = 450;
-const RETRY_MS = 1400;
-
 export function AnalyticsProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<ConnectedAccount[]>(CONNECTED_ACCOUNTS);
   const [selectedIds, setSelectedIds] = useState<string[]>(DEFAULT_SELECTED_IDS);
   const [range, setRange] = useState<DateRange>(() => getPresetRange("last30"));
-  // Key of the data currently on screen; `loading` is derived from the gap
-  // between the active filters and the last completed "fetch".
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-
-  const selectionKey = useMemo(() => selectedIds.join(","), [selectedIds]);
-  const rangeKey = `${range.from.getTime()}|${range.to.getTime()}`;
-  const requestKey = `${selectionKey}|${rangeKey}`;
-  const loading = loadedKey !== requestKey;
-
-  // Shared simulated "fetch" for every filter change — drives skeletons.
-  useEffect(() => {
-    const timer = setTimeout(() => setLoadedKey(requestKey), FETCH_MS);
-    return () => clearTimeout(timer);
-  }, [requestKey]);
+  // This provider supplies local fixture data, so it has no pending request.
+  // Network-backed pages own loading state at their actual request boundary.
+  const loading = false;
 
   const toggleAccount = useCallback((id: string) => {
     setSelectedIds((current) =>
@@ -82,18 +66,9 @@ export function AnalyticsProvider({ children }: { children: ReactNode }) {
   const retryAccount = useCallback((id: string) => {
     setAccounts((current) =>
       current.map((account) =>
-        account.id === id ? { ...account, status: "syncing" } : account,
+        account.id === id ? { ...account, status: "error" } : account,
       ),
     );
-    setTimeout(() => {
-      setAccounts((current) =>
-        current.map((account) =>
-          account.id === id
-            ? { ...account, status: "connected", lastSyncAt: new Date().toISOString() }
-            : account,
-        ),
-      );
-    }, RETRY_MS);
   }, []);
 
   const selectedAccounts = useMemo(

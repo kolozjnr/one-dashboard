@@ -1,10 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useAuthUser } from "@/components/auth/auth-user-provider";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
+import { Skeleton } from "@/components/ui/skeleton";
+import { UserAvatar } from "@/components/ui/user-avatar";
 import { CONNECTED_ACCOUNTS } from "@/lib/analytics/mock-data";
 import { PLATFORMS } from "@/lib/analytics/registry";
+import { logout } from "@/lib/auth";
+import { authUserDisplayName } from "@/lib/auth-user";
 
 /**
  * Dashboard top bar — ported from dashboard/header.blade.php and made
@@ -42,7 +48,11 @@ export function DashboardHeader() {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
+  const { user, loading: userLoading, error: userError, refresh: refreshUser } = useAuthUser();
+  const displayName = user ? authUserDisplayName(user) : "";
 
   const normalized = query.trim().toLowerCase();
 
@@ -57,6 +67,17 @@ export function DashboardHeader() {
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [open]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (accountRef.current && !accountRef.current.contains(event.target as Node)) {
+        setAccountOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [accountOpen]);
 
   const results = useMemo<SearchTarget[]>(() => {
     if (!normalized) return [];
@@ -235,27 +256,118 @@ export function DashboardHeader() {
           </svg>
         </button>
 
-        {/* User Icon */}
-        <button
-          type="button"
-          aria-label="Account"
-          className="flex h-8 w-8 items-center justify-center rounded-full text-faint transition-colors hover:bg-sunken"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="h-5 w-5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
+        {/* Account */}
+        <div ref={accountRef} className="relative">
+          <button
+            type="button"
+            aria-label={user ? `Account menu for ${displayName}` : "Account menu"}
+            aria-haspopup="menu"
+            aria-expanded={accountOpen}
+            onClick={() => setAccountOpen((value) => !value)}
+            className="flex h-8 items-center gap-2 rounded-full px-1 transition-colors hover:bg-sunken sm:pr-2"
           >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={1.75}
-              d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-            />
-          </svg>
-        </button>
+            {user ? (
+              <>
+                <UserAvatar
+                  name={displayName}
+                  email={user.email}
+                  src={user.profile?.avatarUrl}
+                  size="sm"
+                  decorative
+                />
+                <span className="hidden max-w-28 truncate text-xs font-medium text-ink md:inline">
+                  {displayName}
+                </span>
+              </>
+            ) : userLoading ? (
+              <Skeleton className="h-7 w-7 rounded-full" />
+            ) : (
+              <span className="grid h-7 w-7 place-items-center rounded-full bg-sunken text-[10px] font-bold text-muted">
+                ?
+              </span>
+            )}
+          </button>
+
+          {accountOpen && (
+            <div
+              role="menu"
+              aria-label="Account"
+              className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-line bg-surface p-2 shadow-xl"
+            >
+              <div className="flex items-center gap-3 rounded-lg px-2 py-2">
+                {user ? (
+                  <UserAvatar
+                    name={displayName}
+                    email={user.email}
+                    src={user.profile?.avatarUrl}
+                    size="md"
+                    decorative
+                  />
+                ) : (
+                  <Skeleton className="h-8 w-8 rounded-full" />
+                )}
+                <div className="min-w-0">
+                  {user ? (
+                    <>
+                      <p className="truncate text-sm font-semibold text-ink">{displayName}</p>
+                      <p className="truncate text-xs text-faint">{user.email}</p>
+                    </>
+                  ) : userError ? (
+                    <div>
+                      <p className="text-xs font-semibold text-ink">Account unavailable</p>
+                      <button
+                        type="button"
+                        onClick={refreshUser}
+                        className="mt-0.5 text-xs text-brand underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : (
+                    <div aria-busy="true" className="space-y-1.5">
+                      <Skeleton className="h-3.5 w-28" />
+                      <Skeleton className="h-2.5 w-40" />
+                      <span className="sr-only">Loading account details</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {userError && user && (
+                <p role="alert" className="px-2 pb-1 text-[11px] text-red-600">
+                  {userError}
+                </p>
+              )}
+              <div className="my-1 border-t border-line" />
+              <Link
+                role="menuitem"
+                href="/profile"
+                onClick={() => setAccountOpen(false)}
+                className="block rounded-lg px-3 py-2 text-xs text-ink hover:bg-sunken"
+              >
+                Profile
+              </Link>
+              <Link
+                role="menuitem"
+                href="/settings"
+                onClick={() => setAccountOpen(false)}
+                className="block rounded-lg px-3 py-2 text-xs text-ink hover:bg-sunken"
+              >
+                Settings
+              </Link>
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  setAccountOpen(false);
+                  void logout();
+                }}
+                className="block w-full rounded-lg px-3 py-2 text-left text-xs text-red-600 hover:bg-sunken"
+              >
+                Logout
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

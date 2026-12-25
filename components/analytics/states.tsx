@@ -1,7 +1,17 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+
+export {
+  AreaChartSkeleton,
+  BarChartSkeleton,
+  ChartSkeleton,
+  DonutChartSkeleton,
+  KpiCardSkeleton,
+  LineChartSkeleton,
+  MetricGridSkeleton,
+  TableSkeleton,
+} from "@/components/ui/skeletons";
 
 /** Shared loading / empty / error building blocks for every dashboard section. */
 
@@ -90,53 +100,6 @@ export function ErrorState({
       <Button variant="outline" size="sm" className="mt-4" onClick={onRetry}>
         Retry sync
       </Button>
-    </div>
-  );
-}
-
-/** Grid of metric-card skeletons. */
-export function MetricGridSkeleton({ count = 7 }: { count?: number }) {
-  return (
-    <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
-      {Array.from({ length: count }).map((_, index) => (
-        <div key={index} className="rounded-lg border border-line bg-surface p-4">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="mt-3 h-7 w-20" />
-          <Skeleton className="mt-3 h-3 w-28" />
-          <Skeleton className="mt-4 h-8 w-full" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export function ChartSkeleton() {
-  return (
-    <div className="rounded-lg border border-line bg-surface p-5">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <Skeleton className="h-4 w-40" />
-        <Skeleton className="h-8 w-56" />
-      </div>
-      <Skeleton className="h-72 w-full" />
-    </div>
-  );
-}
-
-export function TableSkeleton({ rows = 6, columns = 6 }: { rows?: number; columns?: number }) {
-  return (
-    <div className="space-y-2">
-      <Skeleton className="h-8 w-full" />
-      {Array.from({ length: rows }).map((_, rowIndex) => (
-        <div key={rowIndex} className="flex items-center gap-3">
-          <Skeleton className="h-10 w-10 shrink-0" />
-          {Array.from({ length: columns }).map((_, cellIndex) => (
-            <Skeleton
-              key={cellIndex}
-              className={cn("h-4", cellIndex === 0 ? "w-40" : "w-16")}
-            />
-          ))}
-        </div>
-      ))}
     </div>
   );
 }

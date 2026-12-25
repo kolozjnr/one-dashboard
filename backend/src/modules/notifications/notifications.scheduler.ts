@@ -20,7 +20,11 @@ export class NotificationSchedulerService implements OnModuleInit {
 
   constructor(@InjectQueue(NOTIFICATION_QUEUE) private readonly queue: Queue) {}
 
-  async onModuleInit(): Promise<void> {
+  onModuleInit(): void {
+    void this.registerSchedulers();
+  }
+
+  private async registerSchedulers(): Promise<void> {
     try {
       await this.queue.upsertJobScheduler(
         'notifications-outbox-relay',

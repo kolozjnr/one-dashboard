@@ -1,3 +1,6 @@
+import { invalidateApiQueries } from "@/lib/api/cache-invalidation";
+import { queryKeys } from "@/lib/api/query-keys";
+
 export class ApiClientError extends Error {
   constructor(
     message: string,
@@ -10,7 +13,7 @@ export class ApiClientError extends Error {
   }
 }
 
-interface ApiEnvelope<T> {
+export interface ApiEnvelope<T> {
   success: boolean;
   data?: T;
   error?: {
@@ -20,7 +23,31 @@ interface ApiEnvelope<T> {
   };
 }
 
+export interface ApiErrorPayload {
+  code?: string;
+  message?: string;
+  details?: Array<{ field?: string; message: string }>;
+}
+
 let csrfToken: string | null = null;
+let refreshInFlight: Promise<void> | null = null;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function invalidateForMutation(path: string) {
+  const normalized = path.replace(/^\/+/, "");
+  if (normalized.startsWith("workspaces/")) {
+    const workspaceId = normalized.split("/")[1];
+    invalidateApiQueries(queryKeys.workspaces.all, queryKeys.workspaces.overview(workspaceId));
+    return;
+  }
+  if (normalized.startsWith("admin/users")) invalidateApiQueries(queryKeys.admin.users);
+  else if (normalized.startsWith("admin/subscriptions")) invalidateApiQueries(queryKeys.admin.subscriptions);
+  else if (normalized.startsWith("admin/payments")) invalidateApiQueries(queryKeys.admin.payments);
+  else if (normalized.startsWith("auth/")) invalidateApiQueries(queryKeys.auth.all);
+}
 
 async function readCsrfToken(): Promise<string> {
   if (csrfToken) return csrfToken;
@@ -100,22 +127,39 @@ async function readResponse<T>(response: Response): Promise<T> {
   return body.data as T;
 }
 
-type ApiRequestInit = Omit<RequestInit, "body"> & { body?: RequestInit["body"] | Record<string, unknown> | unknown[] };
+export type ApiRequestInit = Omit<RequestInit, "body"> & { body?: RequestInit["body"] | Record<string, unknown> | unknown[] };
 
 export async function apiRequest<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
   const value = init.body;
   const isNativeBody = typeof Blob !== "undefined" && value instanceof Blob || typeof FormData !== "undefined" && value instanceof FormData || typeof ArrayBuffer !== "undefined" && value instanceof ArrayBuffer || typeof URLSearchParams !== "undefined" && value instanceof URLSearchParams || typeof ReadableStream !== "undefined" && value instanceof ReadableStream || ArrayBuffer.isView(value);
   const requestInit: RequestInit = { ...init, body: value && typeof value === "object" && !isNativeBody ? JSON.stringify(value) : value as BodyInit | null | undefined };
-  let response = await sendRequest(path, requestInit);
+  let response: Response;
+  try {
+    response = await sendRequest(path, requestInit);
+  } catch (cause) {
+    if (requestInit.signal?.aborted || isAbortError(cause)) throw cause;
+    throw new ApiClientError("Could not reach the API service. Check your connection and try again.", "BACKEND_UNAVAILABLE", 0);
+  }
   if (response.status === 401 && path !== "auth/refresh" && path !== "auth/login") {
     try {
-      await readResponse(await sendRequest("auth/refresh", { method: "POST" }));
+      if (!refreshInFlight) {
+        refreshInFlight = sendRequest("auth/refresh", { method: "POST" })
+          .then(readResponse)
+          .then(() => undefined)
+          .finally(() => { refreshInFlight = null; });
+      }
+      await refreshInFlight;
+      if (requestInit.signal?.aborted) throw new DOMException("Request was cancelled", "AbortError");
       response = await sendRequest(path, requestInit);
     } catch {
       // Let the original request report its auth error to the page.
     }
   }
-  return readResponse(response);
+  const result = await readResponse<T>(response);
+  if (!["GET", "HEAD", "OPTIONS"].includes((requestInit.method ?? "GET").toUpperCase())) {
+    invalidateForMutation(path);
+  }
+  return result;
 }
 
 export function clearApiCsrfToken(): void {

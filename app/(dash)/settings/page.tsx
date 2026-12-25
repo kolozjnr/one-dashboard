@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AccountEmailSummary } from "@/components/settings/account-email-summary";
 
 export const metadata: Metadata = {
   // Reference quirk kept: settings.blade.php sets @section('title', 'Dashboard'),
@@ -45,12 +46,7 @@ export default function SettingsPage() {
             </div>
             <div>
               <div className="text-sm font-medium text-ink">Email settings</div>
-              <div className="text-sm text-faint flex items-center">
-                myemail@domain.com
-                <span className="ml-2 px-2 py-0.5 text-xs bg-green-100 dark:bg-green-500/15 text-green-800 dark:text-green-400 rounded-sm">
-                  Verified
-                </span>
-              </div>
+              <AccountEmailSummary />
             </div>
           </div>
           <svg className="w-5 h-5 text-ghost" fill="none" stroke="currentColor" viewBox="0 0 24 24">

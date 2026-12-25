@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AppLogo } from "@/components/app-logo";
+import { LoadingBlock, LoadingLabel } from "@/components/ui/metrispot-loader";
 import {
   OAUTH_BANNER_PARAMS,
   PRODUCT_META,
@@ -37,15 +38,22 @@ import {
  * the browser, and the subscription's connected-account limit is enforced by
  * the backend (the remaining count here is only a hint).
  */
+type AccountAction = "disconnect" | "refresh" | "reconnect" | "sync" | "rename";
+
+function messageOf(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function SocialConnections() {
   const [accounts, setAccounts] = useState<SocialAccountSummary[]>([]);
   const [available, setAvailable] = useState<SocialAvailableProduct[]>([]);
   const [usage, setUsage] = useState<SocialConnectionUsage | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: "success" | "error"; message: string } | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [accountBusy, setAccountBusy] = useState<Record<string, AccountAction>>({});
   const [connectingProduct, setConnectingProduct] = useState<SocialAvailableProduct["product"] | null>(null);
   /** YouTube only: explicitly opt into the monetary analytics scope. */
   const [includeRevenue, setIncludeRevenue] = useState(false);
@@ -55,9 +63,13 @@ export function SocialConnections() {
   const [includeSlackActivity, setIncludeSlackActivity] = useState(false);
 
   /** Pending discovery returned by the OAuth callback (?selection=…). */
+  const [selectionId, setSelectionId] = useState<string | null>(null);
   const [selection, setSelection] = useState<SocialSelection | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [selectionLoading, setSelectionLoading] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [selectionRetryKey, setSelectionRetryKey] = useState(0);
+  const [selectionBusy, setSelectionBusy] = useState<"confirm" | "cancel" | null>(null);
 
   /** Expanded detail row and its on-demand payload. */
   const [openDetailId, setOpenDetailId] = useState<string | null>(null);
@@ -68,18 +80,48 @@ export function SocialConnections() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
 
+  const listController = useRef<AbortController | null>(null);
+  const selectionController = useRef<AbortController | null>(null);
+  const detailController = useRef<AbortController | null>(null);
+
   const refresh = useCallback(async () => {
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
     try {
-      const data = await listSocialConnections();
+      const data = await listSocialConnections(controller.signal);
+      if (controller.signal.aborted) return;
       setAccounts(data.accounts);
       setAvailable(data.available);
       setUsage(data.usage);
       setPermissions(data.permissions);
-      setError(null);
+      setLoadError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Connections could not be loaded.");
+      if (!controller.signal.aborted) {
+        setLoadError(messageOf(err, "Connections could not be loaded."));
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, []);
+
+  const loadSelection = useCallback(async (id: string) => {
+    selectionController.current?.abort();
+    const controller = new AbortController();
+    selectionController.current = controller;
+    setSelectionLoading(true);
+    setSelectionError(null);
+    try {
+      const pending = await getSocialSelection(id, controller.signal);
+      if (controller.signal.aborted) return;
+      setSelection(pending);
+      setSelectedIds(pending.accounts.filter((account) => !account.alreadyConnected).map((account) => account.providerAccountId));
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setSelectionError(messageOf(err, "The account selection could not be loaded."));
+      }
+    } finally {
+      if (!controller.signal.aborted) setSelectionLoading(false);
     }
   }, []);
 
@@ -100,17 +142,53 @@ export function SocialConnections() {
     window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
 
     if (pendingSelection) {
-      void getSocialSelection(pendingSelection)
-        .then((pending) => {
-          setSelection(pending);
-          setSelectedIds(pending.accounts.filter((account) => !account.alreadyConnected).map((account) => account.providerAccountId));
-        })
-        .catch((err: unknown) => {
-          setError(err instanceof Error ? err.message : "The account selection could not be loaded.");
-        });
+      setSelectionId(pendingSelection);
+      setSelectionLoading(true);
     }
     void refresh();
+    return () => {
+      listController.current?.abort();
+      selectionController.current?.abort();
+      detailController.current?.abort();
+    };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!selectionId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadSelection(selectionId);
+    return () => selectionController.current?.abort();
+  }, [selectionId, selectionRetryKey, loadSelection]);
+
+  const retryList = () => {
+    setLoading(true);
+    setLoadError(null);
+    void refresh();
+  };
+
+  const retrySelection = () => {
+    setSelectionError(null);
+    setSelectionLoading(true);
+    setSelectionRetryKey((key) => key + 1);
+  };
+
+  const dismissSelectionError = () => {
+    setSelectionId(null);
+    setSelectionError(null);
+    setSelection(null);
+  };
+
+  const markAccountBusy = (id: string, action: AccountAction) => {
+    setAccountBusy((current) => ({ ...current, [id]: action }));
+  };
+
+  const clearAccountBusy = (id: string) => {
+    setAccountBusy((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
 
   const can = useCallback(
     (permission: string) => permissions.length === 0 || permissions.includes(permission),
@@ -132,12 +210,31 @@ export function SocialConnections() {
       window.location.assign(url);
     } catch (err) {
       setConnectingProduct(null);
-      setError(err instanceof Error ? err.message : "The connection could not be started.");
+      setError(messageOf(err, "The connection could not be started."));
+    }
+  };
+
+  const loadDetail = async (accountId: string) => {
+    detailController.current?.abort();
+    const controller = new AbortController();
+    detailController.current = controller;
+    setDetailBusyId(accountId);
+    try {
+      const detail = await getSocialAccount(accountId, controller.signal);
+      if (controller.signal.aborted) return;
+      setDetails((current) => ({ ...current, [accountId]: detail }));
+      setOpenDetailId(accountId);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(messageOf(err, "Account details could not be loaded."));
+      }
+    } finally {
+      if (detailController.current === controller) setDetailBusyId(null);
     }
   };
 
   const handleDisconnect = async (account: SocialAccountSummary) => {
-    setBusyId(account.id);
+    markAccountBusy(account.id, "disconnect");
     try {
       const result = await disconnectSocialConnection(account.id);
       setAccounts((current) => current.filter((item) => item.id !== account.id));
@@ -161,48 +258,35 @@ export function SocialConnections() {
       });
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The account could not be disconnected.");
+      setError(messageOf(err, "The account could not be disconnected."));
     } finally {
-      setBusyId(null);
+      clearAccountBusy(account.id);
     }
   };
 
   const handleRefreshConnection = async (account: SocialAccountSummary) => {
-    setBusyId(account.id);
+    markAccountBusy(account.id, "refresh");
     try {
       const result = await refreshSocialConnection(account.id);
       setBanner({ tone: "success", message: `${account.displayName}: ${result.message}` });
       await refresh();
       if (openDetailId === account.id) await loadDetail(account.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The connection could not be refreshed.");
+      setError(messageOf(err, "The connection could not be refreshed."));
       await refresh();
     } finally {
-      setBusyId(null);
+      clearAccountBusy(account.id);
     }
   };
 
   const handleReconnect = async (account: SocialAccountSummary) => {
-    setBusyId(account.id);
+    markAccountBusy(account.id, "reconnect");
     try {
       const url = await reconnectSocialConnection(account.id);
       window.location.assign(url);
     } catch (err) {
-      setBusyId(null);
-      setError(err instanceof Error ? err.message : "The reconnect flow could not be started.");
-    }
-  };
-
-  const loadDetail = async (accountId: string) => {
-    setDetailBusyId(accountId);
-    try {
-      const detail = await getSocialAccount(accountId);
-      setDetails((current) => ({ ...current, [accountId]: detail }));
-      setOpenDetailId(accountId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Account details could not be loaded.");
-    } finally {
-      setDetailBusyId(null);
+      clearAccountBusy(account.id);
+      setError(messageOf(err, "The reconnect flow could not be started."));
     }
   };
 
@@ -215,7 +299,7 @@ export function SocialConnections() {
   };
 
   const handleSync = async (account: SocialAccountSummary) => {
-    setBusyId(account.id);
+    markAccountBusy(account.id, "sync");
     try {
       const until = new Date();
       const since = new Date(until.getTime() - 30 * 86_400_000);
@@ -229,10 +313,10 @@ export function SocialConnections() {
       await refresh();
       if (openDetailId === account.id) await loadDetail(account.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The account could not be synchronized.");
+      setError(messageOf(err, "The account could not be synchronized."));
       await refresh();
     } finally {
-      setBusyId(null);
+      clearAccountBusy(account.id);
     }
   };
 
@@ -247,16 +331,16 @@ export function SocialConnections() {
       setRenamingId(null);
       return;
     }
-    setBusyId(account.id);
+    markAccountBusy(account.id, "rename");
     try {
       const updated = await renameSocialConnection(account.id, label);
       setAccounts((current) => current.map((item) => (item.id === account.id ? updated : item)));
       setBanner({ tone: "success", message: `Display label saved as “${updated.displayName}”.` });
       setRenamingId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The display label could not be saved.");
+      setError(messageOf(err, "The display label could not be saved."));
     } finally {
-      setBusyId(null);
+      clearAccountBusy(account.id);
     }
   };
 
@@ -270,7 +354,8 @@ export function SocialConnections() {
 
   const confirmSelection = async () => {
     if (!selection || selectedIds.length === 0) return;
-    setSelectionBusy(true);
+    setSelectionBusy("confirm");
+    setError(null);
     try {
       const result = await connectSocialSelection(selection.id, selectedIds);
       const added = result.created + result.reactivated;
@@ -285,24 +370,25 @@ export function SocialConnections() {
       setSelectedIds([]);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The selected accounts could not be connected.");
+      setError(messageOf(err, "The selected accounts could not be connected."));
     } finally {
-      setSelectionBusy(false);
+      setSelectionBusy(null);
     }
   };
 
   const cancelSelection = async () => {
     if (!selection) return;
-    setSelectionBusy(true);
+    setSelectionBusy("cancel");
+    setError(null);
     try {
       await cancelSocialSelection(selection.id);
       setSelection(null);
       setSelectedIds([]);
       setBanner({ tone: "success", message: "Account selection cancelled — no credentials were stored." });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The selection could not be cancelled.");
+      setError(messageOf(err, "The selection could not be cancelled."));
     } finally {
-      setSelectionBusy(false);
+      setSelectionBusy(null);
     }
   };
 
@@ -344,11 +430,42 @@ export function SocialConnections() {
         </p>
       )}
 
-      {selection && (
+      {selectionLoading && (
+        <div className="mb-4 rounded-lg border border-line bg-surface">
+          <LoadingBlock label="Processing authorization and discovering accounts" className="py-8" />
+        </div>
+      )}
+
+      {selectionError && !selectionLoading && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          <span>{selectionError}</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={retrySelection}
+              className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium hover:bg-red-100"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={dismissSelectionError}
+              className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium hover:bg-red-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {selection && !selectionLoading && !selectionError && (
         <SelectionPanel
           selection={selection}
           selectedIds={selectedIds}
-          busy={selectionBusy}
+          busyAction={selectionBusy}
           atLimit={selectionAtLimit}
           onToggle={toggleSelection}
           onConfirm={() => void confirmSelection()}
@@ -356,8 +473,41 @@ export function SocialConnections() {
         />
       )}
 
-      {loading ? (
-        <p className="py-6 text-center text-sm text-faint">Loading connections…</p>
+      {loadError && accounts.length > 0 && !loading && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={retryList}
+            className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading && accounts.length === 0 ? (
+        <LoadingBlock
+          label="Loading connected accounts"
+          className="rounded-lg border border-line bg-surface py-10"
+        />
+      ) : loadError && accounts.length === 0 ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={retryList}
+            className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
       ) : accounts.length === 0 ? (
         <p className="py-6 text-center text-sm text-faint">
           No accounts connected yet. Use a platform&rsquo;s Connect action to authorize it.
@@ -366,7 +516,8 @@ export function SocialConnections() {
         <ul className="space-y-3">
           {accounts.map((account) => {
             const meta = PRODUCT_META[account.product] ?? { label: account.product, domain: "", kind: account.product };
-            const busy = busyId === account.id;
+            const busyAction = accountBusy[account.id];
+            const busy = Boolean(busyAction);
             const detail = details[account.id];
             return (
               <li key={account.id} className="rounded-lg border border-line bg-surface p-4">
@@ -393,7 +544,7 @@ export function SocialConnections() {
                             disabled={busy}
                             className="rounded-lg border border-line px-2 py-1 text-xs font-medium text-muted hover:bg-sunken disabled:opacity-50"
                           >
-                            Save
+                            {busyAction === "rename" ? <LoadingLabel>Saving</LoadingLabel> : "Save"}
                           </button>
                           <button
                             type="button"
@@ -447,15 +598,19 @@ export function SocialConnections() {
                       type="button"
                       onClick={() => void handleToggleDetail(account)}
                       disabled={detailBusyId === account.id}
+                      aria-busy={detailBusyId === account.id}
                       className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50"
                     >
-                      {detailBusyId === account.id ? "Loading…" : openDetailId === account.id ? "Hide details" : "Details"}
+                      {detailBusyId === account.id
+                        ? <LoadingLabel>Loading details</LoadingLabel>
+                        : openDetailId === account.id ? "Hide details" : "Details"}
                     </button>
                     {can("integrations.manage") && renamingId !== account.id && (
                       <button
                         type="button"
                         onClick={() => beginRename(account)}
-                        className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors"
+                        disabled={busy}
+                        className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50"
                       >
                         Rename
                       </button>
@@ -465,38 +620,48 @@ export function SocialConnections() {
                         type="button"
                         onClick={() => void handleReconnect(account)}
                         disabled={busy || !can("integrations.connect")}
+                        aria-busy={busyAction === "reconnect"}
                         className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 transition-colors disabled:opacity-50"
                       >
-                        {busy ? "Starting…" : "Reconnect"}
+                        {busyAction === "reconnect" ? <LoadingLabel>Starting reconnect</LoadingLabel> : "Reconnect"}
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void handleRefreshConnection(account)}
                         disabled={busy || !can("integrations.connect")}
+                        aria-busy={busyAction === "refresh"}
                         className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50"
                       >
-                        {busy ? "Refreshing…" : "Refresh connection"}
+                        {busyAction === "refresh" ? <LoadingLabel>Refreshing connection</LoadingLabel> : "Refresh connection"}
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => void handleSync(account)}
                       disabled={busy || !can("analytics.view")}
+                      aria-busy={busyAction === "sync"}
                       className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50"
                     >
-                      {busy ? "Working…" : "Sync now"}
+                      {busyAction === "sync" ? <LoadingLabel>Syncing insights</LoadingLabel> : "Sync now"}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleDisconnect(account)}
                       disabled={busy || !can("integrations.disconnect")}
+                      aria-busy={busyAction === "disconnect"}
                       className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50"
                     >
-                      {busy ? "Working…" : "Disconnect"}
+                      {busyAction === "disconnect" ? <LoadingLabel>Disconnecting</LoadingLabel> : "Disconnect"}
                     </button>
                   </div>
                 </div>
+
+                {detailBusyId === account.id && (
+                  <div className="mt-3 rounded-lg border border-line bg-sunken">
+                    <LoadingBlock label="Loading account details" size="sm" className="py-6" />
+                  </div>
+                )}
 
                 {openDetailId === account.id && detail && (
                   <AccountDetails detail={detail} />
@@ -583,7 +748,7 @@ export function SocialConnections() {
                 className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-muted hover:bg-sunken transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {connectingProduct === product.product
-                  ? "Connecting…"
+                  ? <LoadingLabel>Connecting</LoadingLabel>
                   : alreadyConnected
                     ? `Connect another ${product.label}`
                     : `Connect ${product.label}`}
@@ -599,7 +764,7 @@ export function SocialConnections() {
 function SelectionPanel({
   selection,
   selectedIds,
-  busy,
+  busyAction,
   atLimit,
   onToggle,
   onConfirm,
@@ -607,13 +772,14 @@ function SelectionPanel({
 }: {
   selection: SocialSelection;
   selectedIds: string[];
-  busy: boolean;
+  busyAction: "confirm" | "cancel" | null;
   atLimit: boolean;
   onToggle: (providerAccountId: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const meta = PRODUCT_META[selection.product] ?? { label: selection.product, domain: "", kind: selection.product };
+  const busy = busyAction !== null;
   return (
     <div className="mb-4 rounded-lg border border-line bg-surface p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -629,9 +795,10 @@ function SelectionPanel({
           type="button"
           onClick={onCancel}
           disabled={busy}
+          aria-busy={busyAction === "cancel"}
           className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-sunken disabled:opacity-50"
         >
-          Cancel
+          {busyAction === "cancel" ? <LoadingLabel>Cancelling selection</LoadingLabel> : "Cancel"}
         </button>
       </div>
 
@@ -675,9 +842,12 @@ function SelectionPanel({
           type="button"
           onClick={onConfirm}
           disabled={busy || selectedIds.length === 0 || atLimit}
+          aria-busy={busyAction === "confirm"}
           className="rounded-lg border border-line bg-ink px-3 py-1.5 text-xs font-medium text-surface hover:opacity-90 disabled:opacity-50"
         >
-          {busy ? "Connecting…" : `Connect ${selectedIds.length} account(s)`}
+          {busyAction === "confirm"
+            ? <LoadingLabel>Connecting accounts</LoadingLabel>
+            : `Connect ${selectedIds.length} account(s)`}
         </button>
         <span className="text-xs text-faint">{selection.scopes.length} granted scope(s)</span>
       </div>
