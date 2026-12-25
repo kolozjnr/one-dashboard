@@ -24,15 +24,15 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: Record<NotificationEventKey, Notifi
     ].join('\n'),
   },
   'auth.email_verification': {
-    subject: 'Verify your Metrispot email address',
+    subject: 'Verify your email address, {{user_name}}',
     body: [
       'Hi {{user_name}},',
       '',
-      'Please verify your email address to finish securing your Metrispot account. This link expires in {{expiry_hours}} hours.',
+      'Thanks for signing up for Metrispot! Please verify your email address to activate your account and enable sign in. This verification link expires in {{expiry_hours}} hours and can only be used once.',
       '',
       'Verify your email: {{action_url}}',
       '',
-      'If you did not create this account, you can ignore this message or contact {{support_email}}.',
+      'If you did not create a Metrispot account, you can safely ignore this email or contact {{support_email}}.',
     ].join('\n'),
   },
   'auth.password_reset': {

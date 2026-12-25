@@ -426,7 +426,7 @@ export class AuthService {
         const created = await tx.authToken.create({ data: { userId: user.id, purpose: AuthTokenPurpose.EMAIL_VERIFICATION, tokenHash: this.hashToken(token), expiresAt: this.afterHours(24) } });
         const template = await tx.notificationTemplate.findUnique({ where: { eventKey: 'auth.email_verification' } });
         const variables = { user_name: user.profile?.displayName ?? user.email.split('@')[0], workspace_name: '', support_email: this.config.get<string>('SUPPORT_EMAIL') ?? 'support@metrispot.com', app_url: this.config.getOrThrow<string>('APP_BASE_URL'), action_url: verificationUrl, expiry_hours: 24 };
-        await tx.notificationOutbox.create({ data: { eventKey: 'auth.email_verification', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].body, variables), payload: { authTokenId: created.id } } });
+        await tx.notificationOutbox.create({ data: { eventKey: 'auth.email_verification', userId: user.id, recipient: user.email, subject: renderSubject(template?.subject ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].subject, variables), body: renderNotificationTemplate(template?.body ?? DEFAULT_NOTIFICATION_TEMPLATES['auth.email_verification'].body, variables), payload: { authTokenId: created.id, action_url: verificationUrl, user_name: variables.user_name, expiry_hours: 24, support_email: variables.support_email } } });
         await this.audit.record({
           action: 'auth.verification_requested',
           targetType: 'user',

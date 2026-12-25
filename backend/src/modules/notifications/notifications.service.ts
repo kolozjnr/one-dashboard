@@ -173,7 +173,7 @@ export class NotificationsService {
             recipient: recipient.email,
             subject,
             body,
-            payload: input.payload,
+            payload: this.emailPayload(input.event, input.payload, variables),
           },
           input.tx,
         );
@@ -406,6 +406,29 @@ export class NotificationsService {
     if (securityCritical || !userId) return true;
     const preference = preferences.find((row) => row.userId === userId && row.channel === channel);
     return preference?.enabled ?? true;
+  }
+
+  /**
+   * Adds the rendered action URL and recipient details to verification emails so
+   * the HTML layout can build the CTA button and copyable link without re-parsing
+   * admin-customised templates. Existing payload fields (authTokenId) are kept.
+   */
+  private emailPayload(
+    event: NotificationEventKey,
+    payload: Prisma.InputJsonValue | undefined,
+    variables: Record<string, string | number | null | undefined>,
+  ): Prisma.InputJsonValue | undefined {
+    if (event !== 'auth.email_verification') return payload;
+    const base = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, Prisma.InputJsonValue>)
+      : {};
+    return {
+      ...base,
+      action_url: typeof variables.action_url === 'string' ? variables.action_url : '',
+      user_name: typeof variables.user_name === 'string' ? variables.user_name : '',
+      expiry_hours: typeof variables.expiry_hours === 'number' ? variables.expiry_hours : 24,
+      support_email: typeof variables.support_email === 'string' ? variables.support_email : '',
+    };
   }
 
   private baseVariables(input: EmitNotificationInput, workspaceName: string | null) {

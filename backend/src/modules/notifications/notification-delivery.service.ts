@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailProviderRegistry } from './email/email-provider.registry';
 import { EmailDeliveryError } from './email/email-provider.types';
+import { renderVerificationEmailHtml } from './email/verification-email.template';
 import {
   NOTIFICATION_OUTBOX_BATCH,
   NOTIFICATION_QUEUE,
@@ -147,13 +148,27 @@ export class NotificationDeliveryService {
     recipient: string;
     subject: string;
     body: string;
+    payload: Prisma.JsonValue | null;
     attempts: number;
     maxAttempts: number;
   }): Promise<'SENT' | 'FAILED' | 'RETRIED'> {
     const started = Date.now();
     const providerKey = await this.providers.activeKey().catch(() => 'unknown');
     try {
-      const result = await this.providers.send({ to: row.recipient, subject: row.subject, text: row.body });
+      const html = row.eventKey === 'auth.email_verification'
+        ? renderVerificationEmailHtml({
+            subject: row.subject,
+            body: row.body,
+            recipientEmail: row.recipient,
+            payload: row.payload,
+          })
+        : undefined;
+      const result = await this.providers.send({
+        to: row.recipient,
+        subject: row.subject,
+        text: row.body,
+        ...(html ? { html } : {}),
+      });
       await this.prisma.$transaction([
         this.prisma.notificationOutbox.update({
           where: { id: row.id },
