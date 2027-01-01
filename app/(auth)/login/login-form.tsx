@@ -7,6 +7,7 @@ import { AuthInputField } from "@/components/auth/auth-input-field";
 import { consumeFlash } from "@/lib/flash";
 import { apiRequest, ApiClientError } from "@/lib/api-client";
 import { SubmitSpinner } from "@/components/auth/submit-spinner";
+import { useSearchParams, useRouter } from "next/navigation";
 
 /**
  * Login form — ported from user/login.blade.php.
@@ -36,6 +37,13 @@ export function LoginForm() {
     setSuccess(consumeFlash());
   }, []);
 
+  // Read the `returnTo` query param from the login page URL so we can
+  // redirect the user back to their intended destination after sign-in.
+  const searchParams = useSearchParams();
+  const returnTo = searchParams.get("returnTo") || "/dashboard";
+
+  const router = useRouter();
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -62,7 +70,7 @@ export function LoginForm() {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
-      window.location.href = "/dashboard";
+      router.push(returnTo);
       return;
     } catch (error) {
       setErrors([

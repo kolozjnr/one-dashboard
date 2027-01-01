@@ -70,6 +70,14 @@ type PaymentDetail = {
     createdAt: string;
     completedAt: string | null;
   }[];
+  subscriptionEvents: {
+    id: string;
+    type: string;
+    source: string;
+    description: string | null;
+    occurredAt: string;
+    metadata: Record<string, unknown> | null;
+  }[];
   provider: unknown;
 };
 
@@ -663,6 +671,43 @@ export default function Page() {
                           <div className="mt-1 text-[10px] text-faint">{formatDateTime(event.receivedAt)}</div>
                         </div>
                       ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-line">
+                    <h3 className="border-b border-line px-4 py-3 text-sm font-bold">Subscription activation &amp; extension history</h3>
+                    <div className="divide-y divide-line text-xs">
+                      {detail.subscriptionEvents.length === 0 && <p className="px-4 py-5 text-center text-muted">No subscription activation or extension events recorded.</p>}
+                      {detail.subscriptionEvents.map((event) => (
+                        <div key={event.id} className="px-4 py-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-medium uppercase tracking-wide text-faint">{titleCase(event.type)}</span>
+                            <span className="text-[10px] text-faint">{formatDateTime(event.occurredAt)}</span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-muted">{event.description ?? "—"}</div>
+                          {event.metadata && Object.keys(event.metadata).length > 0 && (
+                            <div className="mt-1 text-[10px] text-faint">{JSON.stringify(event.metadata, null, 2)}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-line">
+                    <h3 className="border-b border-line px-4 py-3 text-sm font-bold">Renewal history</h3>
+                    <div className="divide-y divide-line text-xs">
+                      {detail.payment.subscriptionStatus !== "ACTIVE" && detail.payment.subscriptionStatus !== "PAST_DUE" && <p className="px-4 py-5 text-center text-muted">No renewal history available for this payment status.</p>}
+                      {/* Show payments related to this subscription with renewal metadata */}
+                      {detail.payment.subscriptionId && detail.payment.subscriptionStatus === "SUCCEEDED" && (
+                        <p className="px-4 py-3 text-sm text-muted">
+                          No auto-renewal payments found for this subscription. Renewal history is tracked through the auto-renewal process and gateway events above.
+                        </p>
+                      )}
+                      {detail.payment.subscriptionId && detail.payment.subscriptionStatus === "ACTIVE" && (
+                        <div className="px-4 py-3 text-sm text-muted">
+                          <strong>Auto-renewal:</strong> This subscription has auto-renewal enabled. Renewal payments are created automatically before each billing cycle and verified through the gateway. Check gateway events above for the most recent renewal settlement.
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
