@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { BullModule } from '@nestjs/bullmq';
 import { AuditModule } from '../audit/audit.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { BillingModule } from '../billing/billing.module';
@@ -11,6 +12,9 @@ import { PaymentWebhooksService } from './payment-webhooks.service';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { SecretVaultService } from './secret-vault.service';
+import { AutoRenewalProcessor } from './auto-renewal.processor';
+import { AutoRenewalSchedulerService } from './auto-renewal.scheduler';
+import { AUTO_RENEWAL_QUEUE } from './auto-renewal.constants';
 
 /**
  * Provider-independent payment layer. Everything above this module (controllers,
@@ -27,6 +31,7 @@ import { SecretVaultService } from './secret-vault.service';
     PermissionsModule,
     AuditModule,
     NotificationsModule,
+    BullModule.registerQueue({ name: AUTO_RENEWAL_QUEUE }),
   ],
   controllers: [PaymentsController, PaymentWebhooksController, AdminPaymentsController],
   providers: [
@@ -35,6 +40,8 @@ import { SecretVaultService } from './secret-vault.service';
     PaymentProcessingService,
     PaymentWebhooksService,
     PaymentsService,
+    AutoRenewalProcessor,
+    AutoRenewalSchedulerService,
   ],
   exports: [PaymentGatewaysService, PaymentProcessingService, PaymentsService],
 })

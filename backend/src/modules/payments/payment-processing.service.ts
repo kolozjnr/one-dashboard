@@ -7,9 +7,12 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { formatDate, formatMoney } from '../notifications/notification.utils';
 import { sameMoney, normalizeCurrency } from './gateway.util';
 import type { GatewayOutcome } from './gateway.types';
+import { SecretVaultService } from './secret-vault.service';
+import { isUniqueViolation } from './prisma-errors';
+import { logPaymentOperation } from './payment-operations.logger';
 
 export type EvidenceOutcome = Extract<GatewayOutcome, 'SUCCEEDED' | 'FAILED' | 'CANCELED'>;
-export type VerificationRejectionCode = 'REFERENCE_MISMATCH' | 'AMOUNT_MISMATCH' | 'AMOUNT_UNREPORTED' | 'CURRENCY_MISMATCH' | 'ASSOCIATION_MISMATCH';
+export type VerificationRejectionCode = 'REFERENCE_MISSING' | 'REFERENCE_MISMATCH' | 'AMOUNT_MISMATCH' | 'AMOUNT_UNREPORTED' | 'CURRENCY_MISMATCH' | 'ASSOCIATION_MISMATCH' | 'PROVIDER_TRANSACTION_ALREADY_PROCESSED';
 
 /**
  * Thrown when what the provider reports does not line up with what we recorded when
@@ -28,8 +31,8 @@ export class PaymentVerificationError extends Error {
 
 /** Normalized, provider-reported facts about one transaction, already fetched from a trusted endpoint. */
 export interface ProviderEvidence {
-  /** Where the outcome was established: a trusted endpoint, a signed webhook, or a tenant/admin action that cannot grant money (cancellation). */
-  source: 'verify_endpoint' | 'webhook' | 'admin_verification' | 'workspace' | 'manual_evidence';
+  /** Where the outcome was established, including a server-validated zero-balance coupon redemption. */
+  source: 'verify_endpoint' | 'webhook' | 'admin_verification' | 'workspace' | 'manual_evidence' | 'coupon_redemption';
   outcome: EvidenceOutcome;
   /** Reference echoed back by the provider (null when the provider does not echo one). */
   reference: string | null;
@@ -40,6 +43,10 @@ export interface ProviderEvidence {
   paidAt?: Date | null;
   channel?: string | null;
   customerEmail?: string | null;
+  providerCustomerReference?: string | null;
+  providerAuthorizationReference?: string | null;
+  authorizationReusable?: boolean;
+  requiresCustomerAction?: boolean;
   failureReason?: string | null;
   /** Workspace/subscription ids the provider echoed; checked when present. */
   association?: { workspaceId?: string | null; subscriptionId?: string | null };
@@ -56,7 +63,7 @@ export interface ApplyOptions {
 export interface ApplyResult {
   payment: Payment;
   subscription: SubscriptionWithPlan | null;
-  transition: 'ACTIVATED' | 'RENEWED' | 'PAYMENT_FAILED' | 'RECORDED' | 'SKIPPED';
+  transition: 'ACTIVATED' | 'RENEWED' | 'PLAN_CHANGED' | 'CYCLE_CHANGED' | 'PAYMENT_FAILED' | 'RECORDED' | 'SKIPPED';
   /** False when an earlier delivery already settled this payment (idempotent replay). */
   changed: boolean;
 }
@@ -71,7 +78,7 @@ const FAILURE_CLAIMABLE: Payment['status'][] = ['PENDING'];
  * subscription stayed pending (or the other way around).
  *
  * Nothing in here talks to a gateway: callers must have already fetched evidence
- * from a trusted provider endpoint or a signature-verified webhook.
+ * from a trusted provider endpoint, verified a webhook, or validated a zero-balance coupon.
  */
 @Injectable()
 export class PaymentProcessingService {
@@ -80,6 +87,7 @@ export class PaymentProcessingService {
     private readonly audit: AuditService,
     private readonly subscriptions: SubscriptionsService,
     private readonly notifications: NotificationsService,
+    private readonly vault: SecretVaultService,
   ) {}
 
   /**
@@ -88,6 +96,9 @@ export class PaymentProcessingService {
    * four checks does not match what we stored at initialize time.
    */
   assertEvidence(payment: Payment, evidence: ProviderEvidence): void {
+    if (evidence.outcome === 'SUCCEEDED' && payment.provider !== 'manual' && !evidence.reference) {
+      throw new PaymentVerificationError('REFERENCE_MISSING', 'Provider did not report the internal payment reference');
+    }
     if (evidence.reference && evidence.reference !== payment.reference) {
       throw new PaymentVerificationError('REFERENCE_MISMATCH', 'Provider reference does not match this payment');
     }
@@ -121,7 +132,75 @@ export class PaymentProcessingService {
   /** Applies verified evidence to the payment and its subscription in one transaction. */
   async apply(payment: Payment, evidence: ProviderEvidence, options: ApplyOptions = {}): Promise<ApplyResult> {
     this.assertEvidence(payment, evidence);
-    return this.prisma.$transaction((tx) => this.applyInTransaction(tx, payment, evidence, options));
+    await this.assertProviderTransactionNotUsed(payment, evidence);
+    try {
+      const result = await this.prisma.$transaction((tx) => this.applyInTransaction(tx, payment, evidence, options));
+      if (result.changed) {
+        const fields = {
+          userId: options.actorId,
+          workspaceId: result.payment.workspaceId,
+          paymentId: result.payment.id,
+          subscriptionId: result.payment.subscriptionId,
+          transactionReference: result.payment.reference,
+          provider: result.payment.provider,
+          processingResult: result.payment.status,
+        };
+        logPaymentOperation('payment.status_changed', fields);
+        const paymentMetadata = (payment.metadata ?? {}) as Prisma.JsonObject;
+        if (
+          result.payment.status === 'SUCCEEDED'
+          && paymentMetadata.autoRenew === true
+          && evidence.authorizationReusable === true
+          && evidence.providerAuthorizationReference
+          && evidence.providerCustomerReference
+        ) {
+          logPaymentOperation('payment.authorization_completed', {
+            ...fields,
+            processingResult: 'REUSABLE_AUTHORIZATION_STORED',
+          });
+        }
+        if (result.transition === 'ACTIVATED') {
+          logPaymentOperation('subscription.activated', { ...fields, processingResult: 'ACTIVE' });
+        } else if (result.transition === 'RENEWED' || result.transition === 'CYCLE_CHANGED') {
+          logPaymentOperation('subscription.extended', { ...fields, processingResult: 'RENEWED' });
+        } else if (result.transition === 'PLAN_CHANGED') {
+          logPaymentOperation('subscription.package_changed', { ...fields, processingResult: 'PLAN_CHANGED' });
+        }
+
+        const metadata = {
+          ...paymentMetadata,
+          ...((options.metadata ?? {}) as Prisma.JsonObject),
+        };
+        if (metadata.autoRenewal === true) {
+          logPaymentOperation(
+            result.payment.status === 'SUCCEEDED'
+              ? 'subscription.automatic_renewal_succeeded'
+              : 'subscription.automatic_renewal_failed',
+            fields,
+          );
+        }
+      }
+      return result;
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        await this.assertProviderTransactionNotUsed(payment, evidence);
+      }
+      throw error;
+    }
+  }
+
+  private async assertProviderTransactionNotUsed(payment: Payment, evidence: ProviderEvidence): Promise<void> {
+    const identifiers: Prisma.PaymentWhereInput[] = [];
+    if (evidence.providerReference) identifiers.push({ providerReference: evidence.providerReference });
+    if (evidence.providerPaymentId) identifiers.push({ providerPaymentId: evidence.providerPaymentId });
+    if (identifiers.length === 0) return;
+    const existing = await this.prisma.payment.findFirst({
+      where: { provider: payment.provider, OR: identifiers, NOT: { id: payment.id } },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new PaymentVerificationError('PROVIDER_TRANSACTION_ALREADY_PROCESSED', 'Provider transaction is already attached to another payment');
+    }
   }
 
   private async applyInTransaction(
@@ -145,6 +224,7 @@ export class PaymentProcessingService {
     // failed/cancelled delivery arriving after a success is recorded but ignored.
     const settledOutcome = this.settledOutcome(settled);
     const extra = (options.metadata ?? {}) as Prisma.JsonObject;
+    const paymentMetadata = (payment.metadata ?? {}) as Prisma.JsonObject;
     if (evidence.outcome !== 'SUCCEEDED' && settledOutcome === 'SUCCEEDED') {
       await this.audit.record(
         {
@@ -166,16 +246,23 @@ export class PaymentProcessingService {
       provider: payment.provider,
       source: evidence.source,
       ...(options.eventId ? { eventId: options.eventId } : {}),
+      ...paymentMetadata,
       ...extra,
+      ...(evidence.requiresCustomerAction ? { renewalRequiresAction: true } : {}),
     };
 
     let transition: ApplyResult['transition'] = 'RECORDED';
     let subscription: SubscriptionWithPlan | null = null;
 
     if (settledOutcome === 'SUCCEEDED') {
-      const outcome = await this.settleSubscriptionFromSuccess(tx, settled, evidence, baseMetadata, options.actorId ?? null);
-      subscription = outcome.subscription;
-      transition = outcome.transition;
+      if (claimed) {
+        const outcome = await this.settleSubscriptionFromSuccess(tx, settled, evidence, baseMetadata, options.actorId ?? null);
+        subscription = outcome.subscription;
+        transition = outcome.transition;
+      } else {
+        subscription = await this.attachRenewalAuthorization(tx, settled, evidence);
+      }
+      if (claimed) await this.recordCouponRedemption(tx, settled);
     } else if (settledOutcome === 'FAILED' && claimed) {
       const outcome = await this.subscriptions.failFromPayment(tx, settled.subscriptionId, {
         source: evidence.source,
@@ -254,7 +341,10 @@ export class PaymentProcessingService {
           payload: { subscriptionId: subscription.id, paymentId: payment.id },
         });
       }
-    } else if (transition === 'PAYMENT_FAILED') {
+    } else if (
+      transition === 'PAYMENT_FAILED'
+      || (payment.status === 'FAILED' && (payment.metadata as Prisma.JsonObject | null)?.autoRenewal === true)
+    ) {
       await this.notifications.emit({
         ...base,
         event: 'payment.failed',
@@ -289,7 +379,8 @@ export class PaymentProcessingService {
         paymentId: payment.id,
         metadata,
       });
-      return { subscription: activated.subscription, transition: activated.changed ? 'ACTIVATED' : 'RECORDED' };
+      const subscription = await this.attachRenewalAuthorization(tx, payment, evidence, activated.subscription);
+      return { subscription, transition: activated.changed ? 'ACTIVATED' : 'RECORDED' };
     }
     if (['TRIALING', 'ACTIVE', 'PAST_DUE'].includes(current.status)) {
       const renewed = await this.subscriptions.renewFromPayment(tx, current.id, {
@@ -298,10 +389,49 @@ export class PaymentProcessingService {
         paymentId: payment.id,
         metadata,
       });
-      return { subscription: renewed.subscription, transition: renewed.changed ? 'RENEWED' : 'RECORDED' };
+      const subscription = await this.attachRenewalAuthorization(tx, payment, evidence, renewed.subscription);
+      return { subscription, transition: renewed.type ?? 'RECORDED' };
     }
     // SUSPENDED/CANCELED/EXPIRED: record the money, do not resurrect the subscription.
     return { subscription: current, transition: 'RECORDED' };
+  }
+
+  private async attachRenewalAuthorization(
+    tx: Prisma.TransactionClient,
+    payment: Payment,
+    evidence: ProviderEvidence,
+    current?: SubscriptionWithPlan,
+  ): Promise<SubscriptionWithPlan | null> {
+    const metadata = (payment.metadata ?? {}) as Prisma.JsonObject;
+    if (metadata.autoRenew !== true) return current ?? null;
+    const subscription = current ?? await tx.subscription.findUnique({
+      where: { id: payment.subscriptionId },
+      include: { plan: { include: { features: true } } },
+    });
+    if (!subscription) throw new ConflictException('Payment is not attached to an existing subscription');
+
+    const authorizationReady = evidence.authorizationReusable === true
+      && Boolean(evidence.providerCustomerReference)
+      && Boolean(evidence.providerAuthorizationReference);
+    if (!authorizationReady && subscription.renewalStatus === 'ACTIVE') return subscription;
+
+    return tx.subscription.update({
+      where: { id: subscription.id },
+      data: {
+        autoRenew: true,
+        paymentProvider: payment.provider,
+        providerCustomerReference: authorizationReady
+          ? this.vault.encrypt(evidence.providerCustomerReference!)
+          : subscription.providerCustomerReference,
+        providerAuthorizationReference: authorizationReady
+          ? this.vault.encrypt(evidence.providerAuthorizationReference!)
+          : subscription.providerAuthorizationReference,
+        renewalStatus: authorizationReady ? 'ACTIVE' : 'AUTHORIZATION_REQUIRED',
+        nextRenewalDate: subscription.currentPeriodEnd,
+        lastRenewalStatus: authorizationReady ? 'READY' : 'AUTHORIZATION_REQUIRED',
+      },
+      include: { plan: { include: { features: true } } },
+    });
   }
 
   private paymentChanges(payment: Payment, evidence: ProviderEvidence, now: Date): Prisma.PaymentUpdateManyMutationInput {
@@ -310,6 +440,7 @@ export class PaymentProcessingService {
       verificationSource: evidence.source,
     };
     if (evidence.providerReference && !payment.providerReference) base.providerReference = evidence.providerReference;
+    if (evidence.providerPaymentId) base.providerPaymentId = evidence.providerPaymentId;
     if (evidence.customerEmail && !payment.customerEmail) base.customerEmail = evidence.customerEmail;
     if (evidence.channel && !payment.channel) base.channel = evidence.channel;
 
@@ -331,6 +462,53 @@ export class PaymentProcessingService {
   private withProviderTransactionId(payment: Payment, providerPaymentId: string): Prisma.InputJsonValue {
     const current = (payment.metadata ?? {}) as Prisma.JsonObject;
     return { ...current, providerTransactionId: providerPaymentId };
+  }
+
+  private async recordCouponRedemption(tx: Prisma.TransactionClient, payment: Payment): Promise<void> {
+    const metadata = payment.metadata as Prisma.JsonObject | null;
+    const couponId = metadata && typeof metadata.couponId === 'string' ? metadata.couponId : null;
+    if (!couponId) return;
+
+    const existing = await tx.couponRedemption.findUnique({
+      where: { couponId_workspaceId: { couponId, workspaceId: payment.workspaceId } },
+    });
+    if (existing) return;
+
+    const coupon = await tx.coupon.findUnique({ where: { id: couponId }, select: { id: true, maxRedemptions: true } });
+    if (!coupon) {
+      await this.audit.record({
+        actorId: null,
+        action: 'payment.coupon_unavailable',
+        targetType: 'payment',
+        targetId: payment.id,
+        workspaceId: payment.workspaceId,
+        metadata: { couponId },
+      }, tx);
+      return;
+    }
+
+    const capacity = await tx.coupon.updateMany({
+      where: {
+        id: couponId,
+        ...(coupon.maxRedemptions === null ? {} : { redemptionCount: { lt: coupon.maxRedemptions } }),
+      },
+      data: { redemptionCount: { increment: 1 } },
+    });
+    if (capacity.count !== 1) {
+      await this.audit.record({
+        actorId: null,
+        action: 'payment.coupon_capacity_reached',
+        targetType: 'payment',
+        targetId: payment.id,
+        workspaceId: payment.workspaceId,
+        metadata: { couponId },
+      }, tx);
+      return;
+    }
+
+    await tx.couponRedemption.create({
+      data: { couponId, workspaceId: payment.workspaceId, paymentId: payment.id },
+    });
   }
 
   private settledOutcome(payment: Payment): Payment['status'] {
@@ -362,40 +540,65 @@ export class PaymentProcessingService {
       actorId?: string | null;
     },
   ): Promise<{ refundId: string; payment: Payment; subscription: SubscriptionWithPlan | null; suspended: boolean }> {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const now = new Date();
-      const refund = await tx.paymentRefund.create({
-        data: {
-          workspaceId: payment.workspaceId,
-          paymentId: payment.id,
-          provider: input.provider,
-          providerReference: input.providerReference,
-          amount: input.amount,
-          currency: payment.currency,
-          status: input.status === 'PENDING' ? 'PENDING' : input.status,
-          reason: input.reason ?? null,
-          failureReason: input.failureReason ?? null,
-          requestedById: input.requestedById ?? null,
-          completedAt: input.status === 'SUCCEEDED' ? now : null,
-        },
-      });
+      const existing = input.providerReference
+        ? await tx.paymentRefund.findUnique({
+            where: { provider_providerReference: { provider: input.provider, providerReference: input.providerReference } },
+          })
+        : null;
+      if (existing && existing.paymentId !== payment.id) {
+        throw new PaymentVerificationError('ASSOCIATION_MISMATCH', 'Provider refund is already attached to another payment');
+      }
+      if (existing?.status === 'SUCCEEDED' || (existing?.status === 'FAILED' && input.status !== 'SUCCEEDED')) {
+        const unchangedPayment = await tx.payment.findUnique({ where: { id: payment.id } });
+        if (!unchangedPayment) throw new NotFoundException('Payment disappeared while recording its refund');
+        return { refundId: existing.id, payment: unchangedPayment, subscription: null, suspended: false, changed: false };
+      }
+      const refund = existing
+        ? await tx.paymentRefund.update({
+            where: { id: existing.id },
+            data: {
+              status: input.status,
+              amount: input.amount,
+              reason: input.reason ?? existing.reason,
+              failureReason: input.failureReason ?? null,
+              requestedById: input.requestedById ?? existing.requestedById,
+              completedAt: input.status === 'SUCCEEDED' ? now : null,
+            },
+          })
+        : await tx.paymentRefund.create({
+            data: {
+              workspaceId: payment.workspaceId,
+              paymentId: payment.id,
+              provider: input.provider,
+              providerReference: input.providerReference,
+              amount: input.amount,
+              currency: payment.currency,
+              status: input.status,
+              reason: input.reason ?? null,
+              failureReason: input.failureReason ?? null,
+              requestedById: input.requestedById ?? null,
+              completedAt: input.status === 'SUCCEEDED' ? now : null,
+            },
+          });
 
       let updated = payment;
       let suspended = false;
       let subscription: SubscriptionWithPlan | null = null;
 
       if (input.status === 'SUCCEEDED') {
-        const refundedTotal = Number(payment.refundedAmount) + input.amount;
-        const full = refundedTotal >= Number(payment.amount);
         updated = await tx.payment.update({
           where: { id: payment.id },
-          data: {
-            status: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
-            refundedAmount: refundedTotal,
-            refundedAt: now,
-          },
+          data: { refundedAmount: { increment: input.amount }, status: 'PARTIALLY_REFUNDED', refundedAt: now },
         });
-      if (full) {
+        const refundedTotal = Number(updated.refundedAmount);
+        if (refundedTotal > Number(payment.amount)) {
+          throw new PaymentVerificationError('AMOUNT_MISMATCH', 'Refund amount exceeds the remaining captured payment');
+        }
+        const full = refundedTotal >= Number(payment.amount);
+        if (full) {
+          updated = await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED' } });
           const outcome = await this.subscriptions.suspendFromRefund(tx, payment.subscriptionId, {
             source: input.source,
             actorId: input.actorId ?? null,
@@ -434,8 +637,28 @@ export class PaymentProcessingService {
           actionUrl: '/billing', payload: { paymentId: payment.id, refundId: refund.id },
         });
       }
-      return { refundId: refund.id, payment: updated, subscription, suspended };
+      return { refundId: refund.id, payment: updated, subscription, suspended, changed: true };
     });
+    if (result.changed) {
+      logPaymentOperation(
+        input.status === 'SUCCEEDED' ? 'payment.refund_processed' : `payment.refund_${input.status.toLowerCase()}`,
+        {
+          userId: input.actorId,
+          workspaceId: result.payment.workspaceId,
+          paymentId: result.payment.id,
+          subscriptionId: result.payment.subscriptionId,
+          transactionReference: result.payment.reference,
+          provider: input.provider,
+          processingResult: input.status,
+        },
+      );
+    }
+    return {
+      refundId: result.refundId,
+      payment: result.payment,
+      subscription: result.subscription,
+      suspended: result.suspended,
+    };
   }
 
   // ---- Lookup -------------------------------------------------------------------

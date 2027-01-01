@@ -2,12 +2,13 @@ import { BadRequestException, Injectable, PayloadTooLargeException, Unauthorized
 import type { Payment, PaymentEvent, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import type { GatewayWebhookEvent } from './gateway.types';
-import { bodyDigest } from './gateway.util';
+import type { GatewayTransaction, GatewayWebhookEvent } from './gateway.types';
+import { bodyDigest, normalizeCurrency } from './gateway.util';
 import { PaymentGatewaysService } from './payment-gateways.service';
 import { PaymentProcessingService, PaymentVerificationError, type ProviderEvidence } from './payment-processing.service';
 import { isUniqueViolation } from './prisma-errors';
 import { sanitizeProviderPayload } from '../analytics/provider-response-capture';
+import { logPaymentOperation } from './payment-operations.logger';
 
 const MAX_WEBHOOK_BYTES = 1_000_000;
 
@@ -41,26 +42,19 @@ export class PaymentWebhooksService {
   ) {}
 
   async handle(provider: string, rawBody: Buffer, headers: Record<string, string | string[] | undefined>): Promise<WebhookOutcome> {
+    logPaymentOperation('payment.webhook_received', { provider, processingResult: 'RECEIVED' });
     if (rawBody.length > MAX_WEBHOOK_BYTES) {
       throw new PayloadTooLargeException({ code: 'WEBHOOK_TOO_LARGE', message: 'Webhook payload exceeds 1MB', details: [] });
     }
     // Unknown provider → 404, provider without stored credentials → 409.
     const gateway = await this.gateways.resolveConfigured(provider);
-    const signatureValid = gateway.adapter.verifyWebhookSignature(rawBody, headers, gateway.credentials);
-
-    let event: GatewayWebhookEvent | null = null;
-    let parseError: string | null = null;
-    try {
-      event = gateway.adapter.parseWebhook(rawBody, headers);
-    } catch (error) {
-      parseError = error instanceof Error ? error.message : 'Webhook body could not be parsed';
-    }
+    const signatureValid = await gateway.adapter.verifyWebhookSignature(rawBody, headers, gateway.credentials, gateway.config);
 
     if (!signatureValid) {
-      // Still logged (payload included) so operators can see attempted forgeries.
+      // Keep only a digest for untrusted deliveries; never persist their body.
       const { row } = await this.recordEvent({
         provider,
-        event,
+        event: null,
         rawBody,
         signatureValid: false,
         status: 'REJECTED',
@@ -71,9 +65,24 @@ export class PaymentWebhooksService {
         action: 'payment.webhook_rejected',
         targetType: 'payment_event',
         targetId: row.id,
-        metadata: { provider, type: event?.type ?? 'unknown', reason: 'signature' },
+        metadata: { provider, type: 'unknown', reason: 'signature' },
+      });
+      logPaymentOperation('payment.webhook_signature_rejected', {
+        workspaceId: row.workspaceId,
+        paymentId: row.paymentId,
+        provider,
+        processingResult: 'REJECTED',
+        diagnosticCode: 'INVALID_SIGNATURE',
       });
       throw new UnauthorizedException({ code: 'WEBHOOK_SIGNATURE_INVALID', message: 'Webhook signature verification failed', details: [] });
+    }
+
+    let event: GatewayWebhookEvent | null = null;
+    let parseError: string | null = null;
+    try {
+      event = gateway.adapter.parseWebhook(rawBody, headers);
+    } catch {
+      parseError = 'Webhook body could not be parsed';
     }
 
     if (!event || parseError) {
@@ -84,6 +93,13 @@ export class PaymentWebhooksService {
         signatureValid: true,
         status: 'REJECTED',
         summary: parseError ?? 'Webhook body could not be parsed',
+      });
+      logPaymentOperation('payment.webhook_rejected', {
+        workspaceId: row.workspaceId,
+        paymentId: row.paymentId,
+        provider,
+        processingResult: 'REJECTED',
+        diagnosticCode: 'WEBHOOK_UNPARSEABLE',
       });
       throw new BadRequestException({ code: 'WEBHOOK_UNPARSEABLE', message: parseError ?? 'Webhook body could not be parsed', details: [], eventId: row.id });
     }
@@ -107,19 +123,48 @@ export class PaymentWebhooksService {
     if (!created) {
       // Duplicate delivery: the first attempt owns the outcome (PROCESSED, IGNORED,
       // REJECTED, ...). FAILED rows may be replayed so a crashed run can be retried.
+      logPaymentOperation('payment.webhook_duplicate_ignored', {
+        workspaceId: row.workspaceId,
+        paymentId: row.paymentId,
+        provider,
+        processingResult: row.status,
+        diagnosticCode: 'DUPLICATE_DELIVERY',
+      });
       return { status: row.status, message: `Duplicate delivery; event already ${row.status}` };
     }
 
     const payment = await this.findPayment(provider, event);
     if (!payment) {
       await this.finalize(row.id, 'IGNORED', 'No payment matches this event');
+      logPaymentOperation('payment.webhook_ignored', {
+        provider,
+        processingResult: 'IGNORED',
+        diagnosticCode: 'PAYMENT_NOT_FOUND',
+      });
       return { status: 'IGNORED', message: 'No payment matches this event' };
     }
     await this.prisma.paymentEvent.update({ where: { id: row.id }, data: { paymentId: payment.id, workspaceId: payment.workspaceId } });
+    logPaymentOperation('payment.webhook_verified', {
+      workspaceId: payment.workspaceId,
+      paymentId: payment.id,
+      subscriptionId: payment.subscriptionId,
+      transactionReference: payment.reference,
+      provider,
+      processingResult: 'SIGNATURE_VALID',
+    });
 
     if (event.kind === 'PAYMENT') return this.applyPaymentEvent(row, payment, event);
     if (event.kind === 'REFUND') return this.applyRefundEvent(row, payment, event);
     await this.finalize(row.id, 'IGNORED', `Unhandled event type ${event.type}`);
+    logPaymentOperation('payment.webhook_ignored', {
+      workspaceId: payment.workspaceId,
+      paymentId: payment.id,
+      subscriptionId: payment.subscriptionId,
+      transactionReference: payment.reference,
+      provider,
+      processingResult: 'IGNORED',
+      diagnosticCode: 'UNHANDLED_WEBHOOK_EVENT',
+    });
     return { status: 'IGNORED', message: `Unhandled event type ${event.type}` };
   }
 
@@ -128,10 +173,19 @@ export class PaymentWebhooksService {
   private async applyPaymentEvent(event: PaymentEvent, payment: Payment, delivery: GatewayWebhookEvent): Promise<WebhookOutcome> {
     if (!delivery.outcome || delivery.outcome === 'PENDING') {
       await this.finalize(event.id, 'IGNORED', `Provider reported a non-terminal state (${delivery.type})`);
+      logPaymentOperation('payment.webhook_ignored', {
+        workspaceId: payment.workspaceId,
+        paymentId: payment.id,
+        subscriptionId: payment.subscriptionId,
+        transactionReference: payment.reference,
+        provider: payment.provider,
+        processingResult: 'IGNORED',
+        diagnosticCode: 'NON_TERMINAL_PROVIDER_STATE',
+      });
       return { status: 'IGNORED', message: 'Provider reported a non-terminal state' };
     }
 
-    const evidence: ProviderEvidence = {
+    let evidence: ProviderEvidence = {
       source: 'webhook',
       outcome: delivery.outcome,
       reference: delivery.reference,
@@ -140,6 +194,9 @@ export class PaymentWebhooksService {
       providerReference: delivery.providerReference,
       providerPaymentId: delivery.providerPaymentId,
       customerEmail: delivery.customerEmail,
+      providerCustomerReference: delivery.providerCustomerReference,
+      providerAuthorizationReference: delivery.providerAuthorizationReference,
+      authorizationReusable: delivery.authorizationReusable,
       association: {
         workspaceId: typeof delivery.metadata.workspaceId === 'string' ? delivery.metadata.workspaceId : null,
         subscriptionId: typeof delivery.metadata.subscriptionId === 'string' ? delivery.metadata.subscriptionId : null,
@@ -147,6 +204,24 @@ export class PaymentWebhooksService {
     };
 
     try {
+      const paymentMetadata = (payment.metadata ?? {}) as Prisma.JsonObject;
+      const renewalAuthorizationMissing = paymentMetadata.autoRenew === true && evidence.authorizationReusable !== true;
+      if (
+        delivery.outcome === 'SUCCEEDED'
+        && (!evidence.reference || evidence.amount === null || !evidence.currency || renewalAuthorizationMissing)
+      ) {
+        const gateway = await this.gateways.resolveConfigured(payment.provider);
+        const verified = await gateway.adapter.retrieve(
+          delivery.providerReference ?? payment.providerReference ?? payment.reference,
+          gateway.credentials,
+          gateway.config,
+          { providerPaymentId: delivery.providerPaymentId ?? payment.providerPaymentId },
+        );
+        if (verified.outcome !== 'SUCCEEDED') {
+          throw new Error(`Provider verification did not confirm webhook success (reported ${verified.outcome})`);
+        }
+        evidence = evidenceFromTransaction(verified);
+      }
       const result = await this.processing.apply(payment, evidence, {
         eventId: event.id,
         metadata: { gatewayEvent: delivery.type },
@@ -156,6 +231,14 @@ export class PaymentWebhooksService {
         ? `Applied ${delivery.outcome} (${result.transition})`
         : `Already settled as ${result.payment.status}; delivery not reapplied`;
       await this.finalize(event.id, status, summary);
+      logPaymentOperation('payment.webhook_processed', {
+        workspaceId: payment.workspaceId,
+        paymentId: payment.id,
+        subscriptionId: payment.subscriptionId,
+        transactionReference: payment.reference,
+        provider: payment.provider,
+        processingResult: status,
+      });
       return { status, message: summary };
     } catch (error) {
       if (error instanceof PaymentVerificationError) {
@@ -169,10 +252,28 @@ export class PaymentWebhooksService {
           targetId: payment.id,
           metadata: { code: error.code, message: error.message, source: 'webhook', eventId: event.id, gatewayEvent: delivery.type },
         });
+        logPaymentOperation('payment.webhook_rejected', {
+          workspaceId: payment.workspaceId,
+          paymentId: payment.id,
+          subscriptionId: payment.subscriptionId,
+          transactionReference: payment.reference,
+          provider: payment.provider,
+          processingResult: 'REJECTED',
+          diagnosticCode: error.code,
+        });
         return { status: 'REJECTED', message: error.message };
       }
       // Unexpected failure (database, ...): mark FAILED so the provider's retry is allowed.
       await this.finalize(event.id, 'FAILED', `Processing error: ${this.message(error)}`);
+      logPaymentOperation('payment.webhook_processing_failed', {
+        workspaceId: payment.workspaceId,
+        paymentId: payment.id,
+        subscriptionId: payment.subscriptionId,
+        transactionReference: payment.reference,
+        provider: payment.provider,
+        processingResult: 'FAILED',
+        diagnosticCode: 'WEBHOOK_PROCESSING_ERROR',
+      });
       throw error;
     }
   }
@@ -182,23 +283,64 @@ export class PaymentWebhooksService {
   private async applyRefundEvent(event: PaymentEvent, payment: Payment, delivery: GatewayWebhookEvent): Promise<WebhookOutcome> {
     if (payment.status !== 'SUCCEEDED' && payment.status !== 'PARTIALLY_REFUNDED') {
       await this.finalize(event.id, 'IGNORED', `Payment is ${payment.status}; nothing to refund`);
+      logPaymentOperation('payment.webhook_ignored', {
+        workspaceId: payment.workspaceId,
+        paymentId: payment.id,
+        subscriptionId: payment.subscriptionId,
+        transactionReference: payment.reference,
+        provider: payment.provider,
+        processingResult: 'IGNORED',
+        diagnosticCode: 'PAYMENT_NOT_REFUNDABLE',
+      });
       return { status: 'IGNORED', message: `Payment is ${payment.status}; nothing to refund` };
     }
-    if (delivery.amount === null || !delivery.currency) {
-      await this.finalize(event.id, 'REJECTED', 'Refund event did not report an amount and currency');
-      return { status: 'REJECTED', message: 'Refund event did not report an amount and currency' };
+    if (
+      delivery.amount === null
+      || delivery.amount <= 0
+      || !delivery.currency
+      || normalizeCurrency(delivery.currency) !== normalizeCurrency(payment.currency)
+      || delivery.amount > Number(payment.amount)
+    ) {
+      await this.finalize(event.id, 'REJECTED', 'Refund event reported an invalid amount or currency');
+      logPaymentOperation('payment.webhook_rejected', {
+        workspaceId: payment.workspaceId,
+        paymentId: payment.id,
+        subscriptionId: payment.subscriptionId,
+        transactionReference: payment.reference,
+        provider: payment.provider,
+        processingResult: 'REJECTED',
+        diagnosticCode: 'REFUND_AMOUNT_OR_CURRENCY_INVALID',
+      });
+      return { status: 'REJECTED', message: 'Refund event reported an invalid amount or currency' };
     }
-    const result = await this.processing.recordRefund(payment, {
-      provider: payment.provider,
-      providerReference: delivery.providerReference ?? delivery.reference,
-      amount: delivery.amount,
-      status: refundOutcomeFromType(delivery.type),
-      reason: delivery.type,
-      source: 'webhook',
-      actorId: null,
-    });
+    let result: Awaited<ReturnType<PaymentProcessingService['recordRefund']>>;
+    try {
+      result = await this.processing.recordRefund(payment, {
+        provider: payment.provider,
+        providerReference: payment.provider === 'paypal'
+          ? `webhook:${event.providerEventId}`
+          : delivery.providerPaymentId ?? delivery.providerReference ?? delivery.reference ?? `webhook:${event.providerEventId}`,
+        amount: delivery.amount,
+        status: refundOutcomeFromType(delivery.type),
+        reason: delivery.type,
+        source: 'webhook',
+        actorId: null,
+      });
+    } catch (error) {
+      if (!(error instanceof PaymentVerificationError)) throw error;
+      await this.finalize(event.id, 'REJECTED', `${error.code}: ${error.message}`);
+      return { status: 'REJECTED', message: error.message };
+    }
     const summary = `Refund ${result.refundId} recorded from ${delivery.type}`;
     await this.finalize(event.id, 'PROCESSED', summary);
+    logPaymentOperation('payment.webhook_processed', {
+      workspaceId: payment.workspaceId,
+      paymentId: payment.id,
+      subscriptionId: payment.subscriptionId,
+      transactionReference: payment.reference,
+      provider: payment.provider,
+      processingResult: 'PROCESSED',
+    });
     return { status: 'PROCESSED', message: summary };
   }
 
@@ -210,8 +352,9 @@ export class PaymentWebhooksService {
     if (event.reference) clauses.push({ reference: event.reference });
     if (event.providerReference) clauses.push({ provider, providerReference: event.providerReference });
     if (event.providerPaymentId) clauses.push({ provider, metadata: { path: ['providerTransactionId'], equals: event.providerPaymentId } });
+    if (event.metadata.paymentIntentId) clauses.push({ provider, providerPaymentId: event.metadata.paymentIntentId });
     if (clauses.length === 0) return null;
-    return this.prisma.payment.findFirst({ where: { OR: clauses } });
+    return this.prisma.payment.findFirst({ where: { provider, OR: clauses } });
   }
 
   private async recordEvent(input: {
@@ -281,9 +424,29 @@ export class PaymentWebhooksService {
     });
   }
 
-  private message(error: unknown): string {
-    return (error instanceof Error ? error.message : 'unknown error').slice(0, 200);
+  private message(_error: unknown): string {
+    return 'Webhook processing failed';
   }
+}
+
+function evidenceFromTransaction(transaction: GatewayTransaction): ProviderEvidence {
+  return {
+    source: 'verify_endpoint',
+    outcome: transaction.outcome === 'SUCCEEDED' ? 'SUCCEEDED' : transaction.outcome === 'CANCELED' ? 'CANCELED' : 'FAILED',
+    reference: transaction.reference,
+    amount: transaction.amount,
+    currency: transaction.currency,
+    providerReference: transaction.providerReference,
+    providerPaymentId: transaction.providerPaymentId,
+    paidAt: transaction.paidAt,
+    channel: transaction.channel,
+    customerEmail: transaction.customerEmail,
+    providerCustomerReference: transaction.providerCustomerReference,
+    providerAuthorizationReference: transaction.providerAuthorizationReference,
+    authorizationReusable: transaction.authorizationReusable,
+    requiresCustomerAction: transaction.requiresCustomerAction,
+    failureReason: transaction.failureReason,
+  };
 }
 
 /** Conservative refund interpretation of a provider event type string. */

@@ -5,7 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { TenantAccessService } from '../permissions/tenant-access.service';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { adapterFor, registeredAdapters } from './gateway.registry';
-import type { GatewayConfig, GatewayCredentials, GatewayProviderKey, PaymentGatewayAdapter } from './gateway.types';
+import { GatewayError, type GatewayConfig, type GatewayCredentials, type GatewayProviderKey, type PaymentGatewayAdapter } from './gateway.types';
 import { isGatewayProviderKey } from './gateway.types';
 import { SecretVaultService } from './secret-vault.service';
 
@@ -54,6 +54,28 @@ export class PaymentGatewaysService {
     const rows = await this.prisma.paymentGateway.findMany();
     const byProvider = new Map(rows.map((row) => [row.provider, row]));
     return registeredAdapters().map((adapter) => this.summarize(adapter, byProvider.get(adapter.key) ?? null));
+  }
+
+  async checkoutMethods(currency: string) {
+    const rows = await this.prisma.paymentGateway.findMany({ where: { status: 'ACTIVE' } });
+    const byProvider = new Map(rows.map((row) => [row.provider, row]));
+    return registeredAdapters().map((adapter) => {
+      const row = byProvider.get(adapter.key);
+      const config = (row?.config as GatewayConfig | null) ?? {};
+      const configured = typeof config.currencies === 'string' ? config.currencies : typeof config.currency === 'string' ? config.currency : '';
+      const accepted = configured.split(',').map((value) => value.trim().toUpperCase()).filter(Boolean);
+      const currencySupported = accepted.length === 0 || accepted.includes(currency.toUpperCase());
+      return {
+        provider: adapter.key,
+        displayName: adapter.displayName,
+        available: Boolean(row && currencySupported),
+        reason: !row ? 'Currently unavailable' : !currencySupported ? `Does not accept ${currency.toUpperCase()}` : null,
+        supportsRecurring: adapter.supportsRecurringCharges,
+        recurringReason: adapter.supportsRecurringCharges
+          ? null
+          : 'Automatic renewal is unavailable for this provider checkout; you can renew manually.',
+      };
+    });
   }
 
   async configure(actor: AuthenticatedRequest['user'], provider: string, input: ConfigureGatewayInput): Promise<GatewaySummary> {
@@ -148,7 +170,7 @@ export class PaymentGatewaysService {
     try {
       await adapter.ping(credentials, config);
     } catch (error) {
-      result = error instanceof Error ? error.message.slice(0, 60) : 'failed';
+      result = error instanceof GatewayError ? error.code : 'failed';
     }
     const row = await this.prisma.paymentGateway.update({
       where: { provider: adapter.key },

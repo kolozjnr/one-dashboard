@@ -38,6 +38,7 @@ type Db = Prisma.TransactionClient | PrismaService;
 @Injectable()
 export class NotificationDeliveryService {
   private readonly logger = new Logger(NotificationDeliveryService.name);
+  private directRelayInFlight: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -92,10 +93,15 @@ export class NotificationDeliveryService {
     });
   }
 
-  /** Best-effort immediate wake-up; the repeatable scheduler is the safety net. */
+  /**
+   * Best-effort immediate wake-up. Never waits on Redis: adding the BullMQ job is
+   * fire-and-forget and an in-process relay runs as a fallback so transactional
+   * outbox rows (registration verification, resets, invitations) are delivered even
+   * when the queue broker is unavailable or the repeatable scheduler is not set up.
+   */
   async kick(): Promise<void> {
-    try {
-      await this.queue.add(
+    void this.queue
+      .add(
         NOTIFICATION_RELAY_JOB,
         {},
         {
@@ -104,10 +110,25 @@ export class NotificationDeliveryService {
           removeOnFail: 100,
           attempts: 1,
         },
-      );
-    } catch (error) {
-      this.logger.warn(`Could not enqueue the notification relay (${messageOf(error)})`);
-    }
+      )
+      .catch((error) => {
+        this.logger.warn(`Could not enqueue the notification relay (${messageOf(error)})`);
+      });
+    this.scheduleDirectRelay();
+  }
+
+  private scheduleDirectRelay(): void {
+    if (this.directRelayInFlight) return;
+    this.directRelayInFlight = (async () => {
+      try {
+        await this.expireAuthLinks();
+        await this.relay();
+      } catch (error) {
+        this.logger.warn(`In-process notification relay failed (${messageOf(error)})`);
+      } finally {
+        this.directRelayInFlight = null;
+      }
+    })();
   }
 
   /** Drains due outbox rows. Safe to run concurrently thanks to the claim update. */

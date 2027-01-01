@@ -8,6 +8,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { addDays, addInterval, effectiveStatus, newPaymentReference, serializePayment, serializeSubscription } from './billing.util';
 import type { AdminCreateSubscriptionDto, CancelSubscriptionDto, ChangeCycleDto, ChangePlanDto, CreateSubscriptionDto, ListPaymentsDto, ListSubscriptionsDto } from './billing.dto';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
+import type { EnableAutoRenewalDto, DisableAutoRenewalDto } from './billing.dto';
+import { logPaymentOperation } from '../payments/payment-operations.logger';
 
 export type SubscriptionScope = 'workspace' | 'admin';
 export type SubscriptionWithPlan = Subscription & { plan: SubscriptionPlan & { features: PlanFeature[] } };
@@ -80,6 +82,12 @@ export class SubscriptionsService {
       await this.audit.record({ workspaceId, actorId: actor!.userId, action: 'subscription.created', targetType: 'subscription', targetId: sub.id, metadata: { plan: plan.key, interval, status, scope } }, tx);
       return sub;
     });
+    logPaymentOperation('subscription.created', {
+      userId: actor!.userId,
+      workspaceId,
+      subscriptionId: subscription.id,
+      processingResult: subscription.status,
+    });
     return { subscription: serializeSubscription(subscription), overLimit: await this.overLimitWarnings(workspaceId) };
   }
 
@@ -106,6 +114,74 @@ export class SubscriptionsService {
   async renew(actor: AuthenticatedRequest['user'], workspaceId: string) {
     const sub = await this.memberSubscription(actor, workspaceId, 'workspace.billing');
     return this.applyRenew(sub, actor!.userId, 'workspace');
+  }
+
+  async setAutoRenewal(actor: AuthenticatedRequest['user'], workspaceId: string, input: EnableAutoRenewalDto | DisableAutoRenewalDto) {
+    const sub = await this.memberSubscription(actor, workspaceId, 'workspace.billing');
+    const isEnabled = input.autoRenew === true;
+    if (isEnabled && !ENTITLED.includes(sub.status)) {
+      throw new ConflictException('Automatic renewal can only be enabled for an active subscription');
+    }
+    if (isEnabled && sub.renewalStatus === 'AUTHORIZATION_REQUIRED') {
+      throw new ConflictException({
+        code: 'RENEWAL_AUTHORIZATION_REQUIRED',
+        message: 'This renewal requires a new customer authorization. Renew manually or opt in during a supported checkout.',
+        details: [],
+      });
+    }
+    if (isEnabled && sub.renewalStatus === 'UNSUPPORTED') {
+      throw new ConflictException({
+        code: 'AUTO_RENEWAL_UNSUPPORTED',
+        message: 'This payment method does not support automatic renewal. Renew manually instead.',
+        details: [],
+      });
+    }
+    if (isEnabled && (!sub.paymentProvider || !sub.providerCustomerReference || !sub.providerAuthorizationReference)) {
+      throw new ConflictException({
+        code: 'RENEWAL_AUTHORIZATION_REQUIRED',
+        message: 'This payment method has no reusable authorization. Select automatic renewal during a supported checkout, or renew manually.',
+        details: [],
+      });
+    }
+
+    const updated = await this.prisma.subscription.update({
+      where: { id: sub.id },
+      data: isEnabled
+        ? {
+            autoRenew: true,
+            renewalStatus: 'ACTIVE',
+            nextRenewalDate: sub.currentPeriodEnd,
+            lastRenewalStatus: 'READY',
+            cancelAtPeriodEnd: false,
+            canceledAt: null,
+          }
+        : {
+            autoRenew: false,
+            renewalStatus: 'DISABLED',
+            nextRenewalDate: null,
+            lastRenewalStatus: 'DISABLED',
+          },
+      include: { plan: { include: { features: true } } },
+    });
+
+    // Record the auto-renewal change in the audit log
+    await this.audit.record({
+      workspaceId: sub.workspaceId,
+      actorId: actor!.userId,
+      action: isEnabled ? 'subscription.auto_renewal_enabled' : 'subscription.auto_renewal_disabled',
+      targetType: 'subscription',
+      targetId: updated.id,
+      metadata: { autoRenew: isEnabled, plan: updated.plan.key, interval: updated.interval },
+    });
+    logPaymentOperation('subscription.renewal_preference_updated', {
+      userId: actor!.userId,
+      workspaceId: updated.workspaceId,
+      subscriptionId: updated.id,
+      provider: updated.paymentProvider,
+      processingResult: isEnabled ? 'ENABLED' : 'DISABLED',
+    });
+
+    return { subscription: serializeSubscription(updated) };
   }
 
   // ---- Admin scope ----------------------------------------------------------------
@@ -227,12 +303,34 @@ export class SubscriptionsService {
     if (sub.status !== 'PENDING') return { subscription: sub, changed: false };
     const now = new Date();
     const extra = (context.metadata ?? {}) as Prisma.JsonObject;
-    const entitlements = await this.entitlements.snapshot(sub.workspaceId, tx);
+    const planId = typeof extra.planId === 'string' ? extra.planId : sub.planId;
+    const plan = await tx.subscriptionPlan.findUnique({ where: { id: planId }, select: { id: true } });
+    if (!plan) throw new ConflictException('The purchased plan no longer exists');
+    const interval = extra.interval === BillingInterval.YEARLY ? BillingInterval.YEARLY
+      : extra.interval === BillingInterval.MONTHLY ? BillingInterval.MONTHLY
+        : sub.interval;
+    const start = sub.currentPeriodEnd && sub.currentPeriodEnd > now ? sub.currentPeriodEnd : now;
+    const end = addInterval(start, interval);
+    const autoRenew = extra.checkoutPurchase === true && extra.autoRenew === true;
     const updated = await this.applyTransition(
       tx,
       sub,
-      { status: 'ACTIVE', currentPeriodStart: now, currentPeriodEnd: addInterval(now, sub.interval), cancelAtPeriodEnd: false, canceledAt: null },
-      { type: 'ACTIVATED', description: 'Subscription activated by a verified payment', metadata: { ...extra, entitlements: entitlements as unknown as Prisma.InputJsonValue } },
+      {
+        planId,
+        interval,
+        status: 'ACTIVE',
+        currentPeriodStart: start,
+        currentPeriodEnd: end,
+        autoRenew,
+        paymentProvider: autoRenew && typeof extra.gateway === 'string' ? extra.gateway : null,
+        providerCustomerReference: null,
+        providerAuthorizationReference: null,
+        renewalStatus: autoRenew ? 'PENDING_AUTHORIZATION' : 'DISABLED',
+        nextRenewalDate: autoRenew ? end : null,
+        cancelAtPeriodEnd: false,
+        canceledAt: null,
+      },
+      { type: 'ACTIVATED', description: 'Subscription activated by a verified payment', metadata: extra },
       { actorId: context.actorId, action: 'subscription.activated', metadata: { ...extra } },
       context.source,
     );
@@ -243,31 +341,112 @@ export class SubscriptionsService {
   async renewFromPayment(tx: Prisma.TransactionClient, subscriptionId: string, context: PaymentTransitionContext) {
     const sub = await tx.subscription.findUnique({ where: { id: subscriptionId }, include: { plan: { include: { features: true } } } });
     if (!sub) throw new ConflictException('Payment references a subscription that no longer exists');
-    if (!ENTITLED.includes(sub.status)) return { subscription: sub, changed: false };
+    if (!ENTITLED.includes(sub.status)) return { subscription: sub, changed: false, type: null };
     const now = new Date();
     const start = sub.currentPeriodEnd && sub.currentPeriodEnd > now ? sub.currentPeriodEnd : now;
     const extra = (context.metadata ?? {}) as Prisma.JsonObject;
+    const targetPlanId = typeof extra.planId === 'string' ? extra.planId : sub.planId;
+    const targetPlan = await tx.subscriptionPlan.findUnique({ where: { id: targetPlanId }, select: { id: true, key: true, amount: true } });
+    if (!targetPlan) throw new ConflictException('The purchased plan no longer exists');
+    const targetInterval = extra.interval === BillingInterval.YEARLY ? BillingInterval.YEARLY
+      : extra.interval === BillingInterval.MONTHLY ? BillingInterval.MONTHLY
+        : sub.interval;
+    const checkoutPurchase = extra.checkoutPurchase === true;
+    const planChanged = targetPlanId !== sub.planId;
+    const intervalChanged = targetInterval !== sub.interval;
+    const autoRenew = checkoutPurchase ? extra.autoRenew === true : sub.autoRenew;
+    const newEnd = addInterval(start, targetInterval);
+    const type: SubscriptionEventType = planChanged ? 'PLAN_CHANGED' : intervalChanged ? 'CYCLE_CHANGED' : 'RENEWED';
+    const direction = planChanged
+      ? Number(targetPlan.amount) >= Number(sub.plan.amount) ? 'upgrade' : 'downgrade'
+      : undefined;
+    const transitionMetadata = {
+      ...extra,
+      interval: targetInterval,
+      ...(direction ? { direction } : {}),
+      ...(planChanged ? { fromPlan: sub.plan.key, toPlan: targetPlan.key } : {}),
+      ...(intervalChanged ? { fromInterval: sub.interval, toInterval: targetInterval } : {}),
+      ...(extra.autoRenewal === true ? { renewalPeriod: sub.currentPeriodEnd?.toISOString() ?? null } : {}),
+    };
     const updated = await this.applyTransition(
       tx,
       sub,
-      { status: 'ACTIVE', currentPeriodStart: start, currentPeriodEnd: addInterval(start, sub.interval) },
-      { type: 'RENEWED', description: 'Subscription renewed by a verified payment', metadata: { ...extra, interval: sub.interval } },
-      { actorId: context.actorId, action: 'subscription.renewed', metadata: { ...extra, plan: sub.plan.key } },
+      {
+        status: 'ACTIVE',
+        planId: targetPlanId,
+        interval: targetInterval,
+        currentPeriodStart: start,
+        currentPeriodEnd: newEnd,
+        ...(checkoutPurchase ? {
+          autoRenew,
+          paymentProvider: autoRenew && typeof extra.gateway === 'string' ? extra.gateway : null,
+          providerCustomerReference: null,
+          providerAuthorizationReference: null,
+          renewalStatus: autoRenew ? 'PENDING_AUTHORIZATION' : 'DISABLED',
+          nextRenewalDate: autoRenew ? newEnd : null,
+        } : {}),
+        ...(autoRenew ? {
+          nextRenewalDate: newEnd,
+          renewalStatus: 'ACTIVE',
+          lastRenewalStatus: 'SUCCEEDED',
+        } : {}),
+      },
+      {
+        type,
+        description: planChanged
+          ? `Plan changed to ${targetPlan.key} after a verified payment`
+          : intervalChanged
+            ? `Billing cycle changed to ${targetInterval.toLowerCase()} after a verified payment`
+            : 'Subscription renewed by a verified payment',
+        metadata: transitionMetadata,
+      },
+      {
+        actorId: context.actorId,
+        action: planChanged ? 'subscription.plan_changed' : intervalChanged ? 'subscription.cycle_changed' : 'subscription.renewed',
+        metadata: { ...transitionMetadata, plan: targetPlan.key, ...(direction ? { direction } : {}) },
+      },
       context.source,
     );
-    return { subscription: updated, changed: true };
+    return { subscription: updated, changed: true, type };
   }
 
   /** Entitled subscription + failed payment → PAST_DUE (never a silent state change). */
   async failFromPayment(tx: Prisma.TransactionClient, subscriptionId: string, context: Omit<PaymentTransitionContext, 'paymentId'> & { paymentId?: string }) {
     const sub = await tx.subscription.findUnique({ where: { id: subscriptionId }, include: { plan: { include: { features: true } } } });
     if (!sub) throw new ConflictException('Payment references a subscription that no longer exists');
-    if (!ENTITLED.includes(sub.status) || sub.status === 'PAST_DUE') return { subscription: sub, changed: false };
     const extra = (context.metadata ?? {}) as Prisma.JsonObject;
+    const automaticRenewal = extra.autoRenewal === true;
+    if (!ENTITLED.includes(sub.status)) return { subscription: sub, changed: false };
+    if (sub.status === 'PAST_DUE') {
+      if (!automaticRenewal) return { subscription: sub, changed: false };
+      const attempts = typeof extra.renewalAttempt === 'number' ? extra.renewalAttempt : 1;
+      const requiresAction = extra.renewalRequiresAction === true;
+      const exhausted = attempts >= 3 || requiresAction;
+      const updated = await tx.subscription.update({
+        where: { id: sub.id },
+        data: {
+          autoRenew: !exhausted,
+          renewalStatus: requiresAction ? 'AUTHORIZATION_REQUIRED' : exhausted ? 'FAILED' : 'ACTIVE',
+          lastRenewalStatus: requiresAction ? 'ACTION_REQUIRED' : exhausted ? 'FAILED' : 'RETRY_SCHEDULED',
+        },
+        include: { plan: { include: { features: true } } },
+      });
+      return { subscription: updated, changed: false };
+    }
+    const attempts = typeof extra.renewalAttempt === 'number' ? extra.renewalAttempt : 1;
+    const requiresAction = automaticRenewal && extra.renewalRequiresAction === true;
+    const exhausted = automaticRenewal && (attempts >= 3 || requiresAction);
     const updated = await this.applyTransition(
       tx,
       sub,
-      { status: 'PAST_DUE' },
+      {
+        status: 'PAST_DUE',
+        ...(automaticRenewal ? {
+          autoRenew: !exhausted,
+          renewalStatus: requiresAction ? 'AUTHORIZATION_REQUIRED' : exhausted ? 'FAILED' : 'ACTIVE',
+          lastRenewalStatus: requiresAction ? 'ACTION_REQUIRED' : exhausted ? 'FAILED' : 'RETRY_SCHEDULED',
+        } : {}),
+      },
       { type: 'PAYMENT_FAILED', description: 'Subscription marked past due after a failed payment', metadata: extra },
       { actorId: context.actorId, action: 'subscription.payment_failed', metadata: { ...extra, plan: sub.plan.key } },
       context.source,
@@ -354,6 +533,15 @@ export class SubscriptionsService {
       await this.audit.record({ workspaceId: sub.workspaceId, actorId: actor!.userId, action: 'payment.recorded', targetType: 'payment', targetId: row.id, metadata: { amount: input.amount, currency: input.currency.toUpperCase(), status: input.status, subscriptionId: sub.id, reference: row.reference } }, tx);
       return row;
     });
+    logPaymentOperation('payment.recorded', {
+      userId: actor!.userId,
+      workspaceId: payment.workspaceId,
+      paymentId: payment.id,
+      subscriptionId: payment.subscriptionId,
+      transactionReference: payment.reference,
+      provider: payment.provider,
+      processingResult: payment.status,
+    });
     return { payment: serializePayment(payment), subscription: serializeSubscription(sub) };
   }
 
@@ -393,7 +581,7 @@ export class SubscriptionsService {
     const direction = Number(plan.amount) >= Number(sub.plan.amount) ? 'upgrade' : 'downgrade';
     const updated = await this.runTransition(
       sub,
-      { plan: { connect: { id: plan.id } } },
+      { planId: plan.id },
       { type: 'PLAN_CHANGED', description: `Plan changed from ${sub.plan.name} to ${plan.name}`, metadata: { from: sub.plan.key, to: plan.key, direction } },
       { actorId, action: 'subscription.plan_changed', metadata: { from: sub.plan.key, to: plan.key, direction } },
       scope,
@@ -419,7 +607,9 @@ export class SubscriptionsService {
     this.requireStatus(sub, LIVE_STATUSES, 'Subscription cannot be cancelled');
     const updated = await this.runTransition(
       sub,
-      atPeriodEnd ? { cancelAtPeriodEnd: true, canceledAt: new Date() } : { status: 'CANCELED', cancelAtPeriodEnd: false, canceledAt: new Date() },
+      atPeriodEnd
+        ? { autoRenew: false, renewalStatus: 'DISABLED', nextRenewalDate: null, cancelAtPeriodEnd: true, canceledAt: new Date() }
+        : { autoRenew: false, renewalStatus: 'DISABLED', nextRenewalDate: null, status: 'CANCELED', cancelAtPeriodEnd: false, canceledAt: new Date() },
       { type: 'CANCELED', description: atPeriodEnd ? 'Cancellation scheduled at period end' : 'Subscription cancelled' },
       { actorId, action: 'subscription.canceled', metadata: { atPeriodEnd } },
       scope,
@@ -466,28 +656,42 @@ export class SubscriptionsService {
 
   private async runTransition(
     sub: SubscriptionWithPlan,
-    changes: Prisma.SubscriptionUpdateInput,
+    changes: Prisma.SubscriptionUncheckedUpdateInput,
     event: { type: SubscriptionEventType; description?: string; metadata?: Prisma.InputJsonValue },
     auditEntry: { actorId: string | null; action: string; metadata?: Prisma.InputJsonValue },
     source: string,
   ): Promise<SubscriptionWithPlan> {
-    return this.prisma.$transaction((tx) => this.applyTransition(tx, sub, changes, event, auditEntry, source));
+    const updated = await this.prisma.$transaction((tx) => this.applyTransition(tx, sub, changes, event, auditEntry, source));
+    logPaymentOperation(`subscription.${event.type.toLowerCase()}`, {
+      userId: auditEntry.actorId,
+      workspaceId: updated.workspaceId,
+      subscriptionId: updated.id,
+      provider: updated.paymentProvider,
+      processingResult: updated.status,
+    });
+    return updated;
   }
 
   private async applyTransition(
     tx: Prisma.TransactionClient,
     sub: SubscriptionWithPlan,
-    changes: Prisma.SubscriptionUpdateInput,
+    changes: Prisma.SubscriptionUncheckedUpdateInput,
     event: { type: SubscriptionEventType; description?: string; metadata?: Prisma.InputJsonValue },
     auditEntry: { actorId: string | null; action: string; metadata?: Prisma.InputJsonValue },
     source: string,
   ): Promise<SubscriptionWithPlan> {
     const updated = await tx.subscription.update({ where: { id: sub.id }, data: changes, include: { plan: { include: { features: true } } } });
-    await tx.subscriptionEvent.create({ data: { workspaceId: sub.workspaceId, subscriptionId: sub.id, type: event.type, source, description: event.description, metadata: event.metadata } });
+    const eventMetadata = event.type === 'ACTIVATED'
+      ? {
+          ...((event.metadata as Prisma.JsonObject | undefined) ?? {}),
+          entitlements: await this.entitlements.snapshot(sub.workspaceId, tx) as unknown as Prisma.InputJsonValue,
+        }
+      : event.metadata;
+    await tx.subscriptionEvent.create({ data: { workspaceId: sub.workspaceId, subscriptionId: sub.id, type: event.type, source, description: event.description, metadata: eventMetadata } });
     await this.audit.record({ workspaceId: sub.workspaceId, actorId: auditEntry.actorId, action: auditEntry.action, targetType: 'subscription', targetId: sub.id, metadata: { ...(auditEntry.metadata as Prisma.JsonObject | undefined ?? {}), source } }, tx);
-    const changedPlan = typeof changes.plan === 'object' && changes.plan !== null;
+    const changedPlan = typeof changes.planId === 'string';
     const changedStatus = typeof changes.status === 'string' && changes.status === 'CANCELED';
-    const metadata = event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata) ? event.metadata as Prisma.JsonObject : {};
+    const metadata = eventMetadata && typeof eventMetadata === 'object' && !Array.isArray(eventMetadata) ? eventMetadata as Prisma.JsonObject : {};
     if (event.type === 'PLAN_CHANGED' && changedPlan && metadata.direction === 'upgrade') {
       const oldPlan = sub.plan;
       await this.notifications.emit({ event: 'subscription.upgraded', workspaceId: sub.workspaceId, variables: { previous_plan_name: oldPlan.name, plan_name: updated.plan.name }, actionUrl: '/billing', dedupeKey: `subscription.upgraded:${sub.id}:${updated.planId}:${updated.updatedAt.toISOString()}`, tx });

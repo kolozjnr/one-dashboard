@@ -61,6 +61,14 @@ export class RecordPaymentDto {
   @IsOptional() @IsString() @MaxLength(180) providerReference?: string;
 }
 
+export class EnableAutoRenewalDto {
+  @IsBoolean() autoRenew!: true;
+}
+
+export class DisableAutoRenewalDto {
+  @IsBoolean() autoRenew!: false;
+}
+
 export class RefundPaymentDto {
   @IsOptional() @IsNumber() @Min(0.01) @Max(99_999_999) amount?: number;
 }

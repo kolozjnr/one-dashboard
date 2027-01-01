@@ -3,7 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireWorkspacePermission } from '../permissions/permissions.decorators';
 import { PermissionsGuard } from '../permissions/permissions.guard';
-import { CancelSubscriptionDto, ChangeCycleDto, ChangePlanDto, CreateSubscriptionDto } from './billing.dto';
+import { CancelSubscriptionDto, ChangeCycleDto, ChangePlanDto, CreateSubscriptionDto, EnableAutoRenewalDto, DisableAutoRenewalDto } from './billing.dto';
 import { SubscriptionsService } from './subscriptions.service';
 
 @ApiTags('billing')
@@ -32,4 +32,9 @@ export class BillingController {
 
   @Post('subscription/renew') @RequireWorkspacePermission('workspace.billing')
   renew(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string) { return this.subscriptions.renew(req.user, workspaceId); }
+
+  @Patch('subscription/auto-renew') @RequireWorkspacePermission('workspace.billing')
+  autoRenew(@Req() req: AuthenticatedRequest, @Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Body() input: EnableAutoRenewalDto | DisableAutoRenewalDto) {
+    return this.subscriptions.setAutoRenewal(req.user, workspaceId, input);
+  }
 }

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { GatewayError, type GatewayConfig, type GatewayCredentials, type GatewayRefundRequest, type GatewayRefundResult, type GatewayTransaction, type GatewayWebhookEvent, type InitializePaymentRequest, type InitializePaymentResponse, type PaymentGatewayAdapter } from '../gateway.types';
+import { GatewayError, type GatewayConfig, type GatewayCredentials, type GatewayRefundRequest, type GatewayRefundResult, type GatewayTransaction, type GatewayWebhookEvent, type InitializePaymentRequest, type InitializePaymentResponse, type PaymentGatewayAdapter, type RecurringChargeRequest, type RecurringChargeResponse } from '../gateway.types';
 import { asNumber, asRecord, asString, bodyDigest, dig, fromMinorUnits, gatewayError, gatewayFetch, headerValue, normalizeCurrency, safeEquals, toMinorUnits } from '../gateway.util';
 
 const BASE_URL = 'https://api.stripe.com';
@@ -12,6 +12,7 @@ export class StripeAdapter implements PaymentGatewayAdapter {
   readonly key = 'stripe' as const;
   readonly displayName = 'Stripe';
   readonly supportsRefunds = true;
+  readonly supportsRecurringCharges = true;
   readonly requiredCredentials = ['secretKey', 'webhookSigningSecret'] as const;
   readonly requiredConfig = ['environment', 'currency'] as const;
   readonly defaultConfig: GatewayConfig = { environment: 'live', currency: 'USD' };
@@ -28,6 +29,11 @@ export class StripeAdapter implements PaymentGatewayAdapter {
     form.set('line_items[0][price_data][currency]', currency);
     form.set('line_items[0][price_data][unit_amount]', String(toMinorUnits(request.amount, request.currency)));
     form.set('line_items[0][price_data][product_data][name]', request.description);
+    if (request.autoRenew) {
+      form.set('payment_method_types[0]', 'card');
+      form.set('customer_creation', 'always');
+      form.set('payment_intent_data[setup_future_usage]', 'off_session');
+    }
     form.set('metadata[reference]', request.reference);
     for (const [key, value] of Object.entries(request.metadata)) form.set(`metadata[${key}]`, value);
 
@@ -45,11 +51,45 @@ export class StripeAdapter implements PaymentGatewayAdapter {
     return { checkoutUrl: url, providerReference: sessionId };
   }
 
+  async chargeRecurring(request: RecurringChargeRequest, credentials: GatewayCredentials, config: GatewayConfig): Promise<RecurringChargeResponse> {
+    const form = new URLSearchParams();
+    form.set('amount', String(toMinorUnits(request.amount, request.currency)));
+    form.set('currency', request.currency.toLowerCase());
+    form.set('customer', request.customerReference);
+    form.set('payment_method', request.authorizationReference);
+    form.set('confirm', 'true');
+    form.set('off_session', 'true');
+    form.set('description', request.description);
+    form.set('metadata[reference]', request.reference);
+    for (const [key, value] of Object.entries(request.metadata)) form.set(`metadata[${key}]`, value);
+
+    const { status, json } = await gatewayFetch({
+      method: 'POST',
+      url: `${this.baseUrl(config)}/v1/payment_intents`,
+      headers: {
+        Authorization: `Bearer ${this.secret(credentials)}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': request.reference,
+      },
+      body: form.toString(),
+    });
+    if (status < 200 || status >= 300) {
+      const paymentIntent = asRecord(dig(json, 'error', 'payment_intent'));
+      const intentId = asString(paymentIntent?.id);
+      if (status === 402 && intentId) return { providerReference: intentId };
+      throw gatewayError(status, json, 'Stripe rejected the recurring charge');
+    }
+    const intentId = asString(dig(json, 'id'));
+    if (!intentId) throw new GatewayError('BAD_RESPONSE', 'Stripe did not return the recurring payment reference');
+    return { providerReference: intentId };
+  }
+
   async retrieve(reference: string, credentials: GatewayCredentials, config: GatewayConfig, context?: { providerPaymentId?: string | null }): Promise<GatewayTransaction> {
+    if (reference.startsWith('pi_')) return this.retrievePaymentIntent(reference, credentials, config);
     const sessionId = reference.startsWith('cs_') ? reference : context?.providerPaymentId?.startsWith('cs_') ? context.providerPaymentId : null;
     if (!sessionId) throw new GatewayError('UNSUPPORTED', 'Stripe verification requires the checkout session id captured at initialization');
     const { status, json } = await gatewayFetch({
-      url: `${this.baseUrl(config)}/v1/checkout/sessions/${encodeURIComponent(sessionId)}?expand%5B%5D=payment_intent`,
+      url: `${this.baseUrl(config)}/v1/checkout/sessions/${encodeURIComponent(sessionId)}?expand%5B%5D=payment_intent&expand%5B%5D=payment_intent.payment_method`,
       headers: { Authorization: `Bearer ${this.secret(credentials)}` },
     });
     if (status === 404) throw new GatewayError('NOT_FOUND', 'Stripe has no checkout session with that reference', 404);
@@ -58,6 +98,7 @@ export class StripeAdapter implements PaymentGatewayAdapter {
     if (!session) throw new GatewayError('BAD_RESPONSE', 'Stripe returned an empty verification payload');
 
     const paymentIntent = asRecord(session.payment_intent);
+    const paymentMethod = asRecord(paymentIntent?.payment_method);
     const intentStatus = asString(paymentIntent?.status)?.toLowerCase();
     const sessionStatus = asString(session.status)?.toLowerCase() ?? '';
     const paymentStatus = asString(session.payment_status)?.toLowerCase() ?? '';
@@ -78,7 +119,49 @@ export class StripeAdapter implements PaymentGatewayAdapter {
       paidAt: createdSeconds === null ? null : new Date(createdSeconds * 1000),
       channel,
       customerEmail: asString(dig(session, 'customer_details', 'email')) ?? asString(session.customer_email),
+      providerCustomerReference: asString(paymentIntent?.customer) ?? asString(dig(paymentIntent, 'customer', 'id')),
+      providerAuthorizationReference: asString(paymentIntent?.payment_method) ?? asString(paymentMethod?.id),
+      authorizationReusable: Boolean(
+        asString(paymentIntent?.customer) &&
+        (asString(paymentIntent?.payment_method) || asString(paymentMethod?.id)),
+      ),
       failureReason: failed ? asString(dig(paymentIntent, 'last_payment_error', 'message')) : null,
+      raw: json,
+    };
+  }
+
+  private async retrievePaymentIntent(intentId: string, credentials: GatewayCredentials, config: GatewayConfig): Promise<GatewayTransaction> {
+    const { status, json } = await gatewayFetch({
+      url: `${this.baseUrl(config)}/v1/payment_intents/${encodeURIComponent(intentId)}?expand%5B%5D=payment_method`,
+      headers: { Authorization: `Bearer ${this.secret(credentials)}` },
+    });
+    if (status === 404) throw new GatewayError('NOT_FOUND', 'Stripe has no payment intent with that reference', 404);
+    if (status < 200 || status >= 300) throw gatewayError(status, json, 'Stripe could not verify the recurring transaction');
+    const intent = asRecord(json);
+    if (!intent) throw new GatewayError('BAD_RESPONSE', 'Stripe returned an empty payment intent');
+    const paymentMethod = asRecord(intent.payment_method);
+    const intentStatus = asString(intent.status)?.toLowerCase() ?? '';
+    const currency = normalizeCurrency(asString(intent.currency));
+    const amountMinor = asNumber(intent.amount);
+    const customer = asString(intent.customer) ?? asString(dig(intent, 'customer', 'id'));
+    const method = asString(intent.payment_method) ?? asString(paymentMethod?.id);
+    return {
+      outcome: intentStatus === 'succeeded' ? 'SUCCEEDED' : intentStatus === 'canceled' ? 'CANCELED' : intentStatus === 'requires_payment_method' || intentStatus === 'requires_action' ? 'FAILED' : 'PENDING',
+      providerPaymentId: asString(intent.id),
+      providerReference: asString(intent.id),
+      reference: asString(dig(intent, 'metadata', 'reference')),
+      amount: amountMinor === null || !currency ? null : fromMinorUnits(amountMinor, currency),
+      currency,
+      paidAt: (asNumber(intent.created) === null ? null : new Date(asNumber(intent.created)! * 1000)),
+      channel: asString(paymentMethod?.type),
+      customerEmail: asString(dig(intent, 'receipt_email')),
+      providerCustomerReference: customer,
+      providerAuthorizationReference: method,
+      authorizationReusable: Boolean(customer && method),
+      requiresCustomerAction: intentStatus === 'requires_action' || intentStatus === 'requires_payment_method',
+      failureReason: intentStatus === 'requires_payment_method' || intentStatus === 'requires_action'
+        ? asString(dig(intent, 'last_payment_error', 'message')) ?? (intentStatus === 'requires_action' ? 'Customer authentication is required to complete this renewal' : null)
+        : null,
       raw: json,
     };
   }
@@ -139,6 +222,8 @@ export class StripeAdapter implements PaymentGatewayAdapter {
     const currency = normalizeCurrency(asString(objectId?.currency));
     const amountMinor = asNumber(objectId?.amount_total) ?? asNumber(objectId?.amount);
     const paymentIntentId = asString(objectId?.payment_intent);
+    const customerReference = asString(objectId?.customer) ?? asString(dig(objectId, 'customer', 'id'));
+    const authorizationReference = asString(objectId?.payment_method) ?? asString(dig(objectId, 'payment_method', 'id'));
     const sessionId = type.startsWith('checkout.session') ? asString(objectId?.id) : null;
 
     return {
@@ -150,11 +235,17 @@ export class StripeAdapter implements PaymentGatewayAdapter {
       // Only session events carry the reference we stored as providerReference; other
       // events rely on `reference` above for the lookup instead of overwriting it.
       providerReference: sessionId,
-      providerPaymentId: paymentIntentId ?? asString(objectId?.id),
+      providerPaymentId: kind === 'REFUND' ? asString(objectId?.id) : paymentIntentId ?? asString(objectId?.id),
       amount: amountMinor === null || !currency ? null : fromMinorUnits(amountMinor, currency),
       currency,
       customerEmail: asString(dig(objectId, 'customer_details', 'email')) ?? asString(objectId?.customer_email),
-      metadata: this.stringMap(objectId?.metadata),
+      providerCustomerReference: customerReference,
+      providerAuthorizationReference: authorizationReference,
+      authorizationReusable: Boolean(customerReference && authorizationReference),
+      metadata: {
+        ...this.stringMap(objectId?.metadata),
+        ...(kind === 'REFUND' && paymentIntentId ? { paymentIntentId } : {}),
+      },
       raw: parsed,
     };
   }

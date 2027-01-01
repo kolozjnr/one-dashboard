@@ -7,9 +7,9 @@
 // and must report the exact integer they received so the caller can compare without
 // floating point drift.
 
-export type GatewayProviderKey = 'paystack' | 'flutterwave' | 'stripe';
+export type GatewayProviderKey = 'paystack' | 'flutterwave' | 'stripe' | 'paypal';
 
-export const GATEWAY_PROVIDER_KEYS: GatewayProviderKey[] = ['paystack', 'flutterwave', 'stripe'];
+export const GATEWAY_PROVIDER_KEYS: GatewayProviderKey[] = ['paystack', 'flutterwave', 'stripe', 'paypal'];
 
 export function isGatewayProviderKey(value: string): value is GatewayProviderKey {
   return (GATEWAY_PROVIDER_KEYS as string[]).includes(value);
@@ -33,6 +33,8 @@ export interface InitializePaymentRequest {
   callbackUrl: string;
   /** Provider metadata echoed back by webhooks; used as a cross-check only. */
   metadata: Record<string, string>;
+  /** User consented to save a reusable payment method for subscription renewals. */
+  autoRenew: boolean;
 }
 
 export interface InitializePaymentResponse {
@@ -61,6 +63,10 @@ export interface GatewayTransaction {
   paidAt: Date | null;
   channel: string | null;
   customerEmail: string | null;
+  providerCustomerReference: string | null;
+  providerAuthorizationReference: string | null;
+  authorizationReusable: boolean;
+  requiresCustomerAction?: boolean;
   failureReason: string | null;
   raw: unknown;
 }
@@ -82,6 +88,21 @@ export interface GatewayRefundResult {
   raw: unknown;
 }
 
+export interface RecurringChargeRequest {
+  reference: string;
+  amount: number;
+  currency: string;
+  email: string;
+  description: string;
+  customerReference: string;
+  authorizationReference: string;
+  metadata: Record<string, string>;
+}
+
+export interface RecurringChargeResponse {
+  providerReference: string;
+}
+
 /** Payment-shaped webhook delivery, normalized from the provider's own envelope. */
 export interface GatewayWebhookEvent {
   /** Stable id for duplicate suppression; falls back to a body hash when the provider sends none. */
@@ -95,6 +116,9 @@ export interface GatewayWebhookEvent {
   amount: number | null;
   currency: string | null;
   customerEmail: string | null;
+  providerCustomerReference: string | null;
+  providerAuthorizationReference: string | null;
+  authorizationReusable: boolean;
   /** Provider metadata (workspace/subscription ids when we attached them at checkout). */
   metadata: Record<string, string>;
   raw: unknown;
@@ -104,6 +128,7 @@ export interface PaymentGatewayAdapter {
   readonly key: GatewayProviderKey;
   readonly displayName: string;
   readonly supportsRefunds: boolean;
+  readonly supportsRecurringCharges: boolean;
   /** Secret keys that must be present before the gateway can be activated. */
   readonly requiredCredentials: readonly string[];
   /** Non-secret config keys that must be present before the gateway can be activated. */
@@ -113,13 +138,15 @@ export interface PaymentGatewayAdapter {
 
   initialize(request: InitializePaymentRequest, credentials: GatewayCredentials, config: GatewayConfig): Promise<InitializePaymentResponse>;
 
+  chargeRecurring(request: RecurringChargeRequest, credentials: GatewayCredentials, config: GatewayConfig): Promise<RecurringChargeResponse>;
+
   /** Reads the transaction from the provider's API (trusted endpoint, not a redirect). */
   retrieve(reference: string, credentials: GatewayCredentials, config: GatewayConfig, context?: { providerPaymentId?: string | null }): Promise<GatewayTransaction>;
 
   refund(request: GatewayRefundRequest, credentials: GatewayCredentials, config: GatewayConfig): Promise<GatewayRefundResult>;
 
   /** Constant-time signature check over the exact raw body bytes. */
-  verifyWebhookSignature(rawBody: Buffer, headers: Record<string, string | string[] | undefined>, credentials: GatewayCredentials): boolean;
+  verifyWebhookSignature(rawBody: Buffer, headers: Record<string, string | string[] | undefined>, credentials: GatewayCredentials, config: GatewayConfig): boolean | Promise<boolean>;
 
   /** Parses an already signature-checked body into the normalized event shape. */
   parseWebhook(rawBody: Buffer, headers: Record<string, string | string[] | undefined>): GatewayWebhookEvent;

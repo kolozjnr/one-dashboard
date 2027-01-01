@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard';
 import { RequireAdminPermission } from '../permissions/permissions.decorators';
@@ -48,8 +49,9 @@ export class AdminPaymentsController {
   }
 
   @Post('payments/:paymentId/verify')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @RequireAdminPermission('admin.payments.manage')
-  verifyPayment(@Req() req: AuthenticatedRequest, @Param('paymentId') paymentId: string) {
+  verifyPayment(@Req() req: AuthenticatedRequest, @Param('paymentId', ParseUUIDPipe) paymentId: string) {
     return this.payments.adminVerify(req.user, paymentId);
   }
 

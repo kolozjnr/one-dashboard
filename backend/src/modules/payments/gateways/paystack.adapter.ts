@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { GatewayError, type GatewayConfig, type GatewayCredentials, type GatewayRefundRequest, type GatewayRefundResult, type GatewayTransaction, type GatewayWebhookEvent, type InitializePaymentRequest, type InitializePaymentResponse, type PaymentGatewayAdapter } from '../gateway.types';
+import { GatewayError, type GatewayConfig, type GatewayCredentials, type GatewayRefundRequest, type GatewayRefundResult, type GatewayTransaction, type GatewayWebhookEvent, type InitializePaymentRequest, type InitializePaymentResponse, type PaymentGatewayAdapter, type RecurringChargeRequest, type RecurringChargeResponse } from '../gateway.types';
 import { asDate, asNumber, asRecord, asString, bodyDigest, dig, fromMinorUnits, gatewayError, gatewayFetch, headerValue, safeEquals, toMinorUnits, normalizeCurrency } from '../gateway.util';
 
 const BASE_URL = 'https://api.paystack.co';
@@ -11,6 +11,7 @@ export class PaystackAdapter implements PaymentGatewayAdapter {
   readonly key = 'paystack' as const;
   readonly displayName = 'Paystack';
   readonly supportsRefunds = true;
+  readonly supportsRecurringCharges = true;
   // The webhook signature is an HMAC-SHA512 of the raw body. Paystack signs with the
   // secret key; an explicit webhook secret is accepted when operators rotate one.
   readonly requiredCredentials = ['secretKey'] as const;
@@ -38,6 +39,26 @@ export class PaystackAdapter implements PaymentGatewayAdapter {
     return { checkoutUrl, providerReference: asString(data?.reference) ?? request.reference };
   }
 
+  async chargeRecurring(request: RecurringChargeRequest, credentials: GatewayCredentials): Promise<RecurringChargeResponse> {
+    const { status, json } = await gatewayFetch({
+      method: 'POST',
+      url: `${BASE_URL}/transaction/charge_authorization`,
+      headers: { Authorization: `Bearer ${this.secret(credentials)}` },
+      body: JSON.stringify({
+        email: request.email,
+        amount: toMinorUnits(request.amount, request.currency),
+        currency: request.currency,
+        authorization_code: request.authorizationReference,
+        reference: request.reference,
+        metadata: request.metadata,
+      }),
+    });
+    if (status < 200 || status >= 300) throw gatewayError(status, json, 'Paystack rejected the recurring charge');
+    const reference = asString(dig(json, 'data', 'reference'));
+    if (!reference) throw new GatewayError('BAD_RESPONSE', 'Paystack did not return the recurring transaction reference');
+    return { providerReference: reference };
+  }
+
   async retrieve(reference: string, credentials: GatewayCredentials): Promise<GatewayTransaction> {
     const { status, json } = await gatewayFetch({
       url: `${BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`,
@@ -60,6 +81,9 @@ export class PaystackAdapter implements PaymentGatewayAdapter {
       paidAt,
       channel: asString(data.channel),
       customerEmail: asString(dig(data, 'customer', 'email')),
+      providerCustomerReference: data.customer_code === undefined || data.customer_code === null ? null : String(data.customer_code),
+      providerAuthorizationReference: asString(dig(data, 'authorization', 'authorization_code')),
+      authorizationReusable: dig(data, 'authorization', 'reusable') === true,
       failureReason: providerStatus === 'failed' || providerStatus === 'abandoned' ? asString(data.gateway_response) : null,
       raw: json,
     };
@@ -125,6 +149,9 @@ export class PaystackAdapter implements PaymentGatewayAdapter {
       amount: amountMinor === null ? null : fromMinorUnits(amountMinor, currencyCode ?? 'NGN'),
       currency: normalizeCurrency(currencyCode),
       customerEmail: asString(dig(data, 'customer', 'email')),
+      providerCustomerReference: data?.customer_code === undefined || data?.customer_code === null ? null : String(data.customer_code),
+      providerAuthorizationReference: asString(dig(data, 'authorization', 'authorization_code')),
+      authorizationReusable: dig(data, 'authorization', 'reusable') === true,
       metadata,
       raw: parsed,
     };

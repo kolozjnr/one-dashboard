@@ -7,6 +7,7 @@ export class FlutterwaveAdapter implements PaymentGatewayAdapter {
   readonly key = 'flutterwave' as const;
   readonly displayName = 'Flutterwave';
   readonly supportsRefunds = true;
+  readonly supportsRecurringCharges = false;
   readonly requiredCredentials = ['secretKey', 'webhookSecretHash'] as const;
   readonly requiredConfig = ['environment', 'currency'] as const;
   readonly defaultConfig: GatewayConfig = { environment: 'live', currency: 'NGN' };
@@ -33,6 +34,10 @@ export class FlutterwaveAdapter implements PaymentGatewayAdapter {
     return { checkoutUrl: link, providerReference: request.reference };
   }
 
+  async chargeRecurring(): Promise<never> {
+    throw new GatewayError('UNSUPPORTED', 'This Flutterwave checkout does not provide a reusable payment authorization; renew manually');
+  }
+
   // Verification needs a Flutterwave transaction id; it is captured from the first
   // verify-by-reference response and reused afterwards.
   async retrieve(reference: string, credentials: GatewayCredentials, config: GatewayConfig, context?: { providerPaymentId?: string | null }): Promise<GatewayTransaction> {
@@ -57,6 +62,9 @@ export class FlutterwaveAdapter implements PaymentGatewayAdapter {
       paidAt: asDate(data.created_at) ?? asDate(data.charged_at),
       channel: asString(data.payment_type) ?? asString(data.channel),
       customerEmail: asString(dig(data, 'customer', 'email')),
+      providerCustomerReference: null,
+      providerAuthorizationReference: null,
+      authorizationReusable: false,
       failureReason: providerStatus === 'failed' || providerStatus === 'cancelled' ? asString(data.processor_response) ?? asString(data.error) : null,
       raw: json,
     };
@@ -118,6 +126,9 @@ export class FlutterwaveAdapter implements PaymentGatewayAdapter {
       amount: asNumber(data?.amount),
       currency: normalizeCurrency(asString(data?.currency)),
       customerEmail: asString(dig(data, 'customer', 'email')),
+      providerCustomerReference: null,
+      providerAuthorizationReference: null,
+      authorizationReusable: false,
       metadata: this.stringMap(data?.meta ?? data?.metadata),
       raw: parsed,
     };

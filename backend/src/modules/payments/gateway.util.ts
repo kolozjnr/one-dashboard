@@ -132,19 +132,14 @@ export async function gatewayFetch(request: GatewayRequest): Promise<{ status: n
       }
     }
     return { status: response.status, json };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown network error';
-    throw new GatewayError('UPSTREAM_ERROR', `Payment gateway request failed: ${message}`);
+  } catch {
+    throw new GatewayError('UPSTREAM_ERROR', 'Payment gateway request failed');
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Pulls a provider's own error text out of a non-2xx response without leaking secrets. */
-export function gatewayError(status: number, json: unknown, fallback: string): GatewayError {
-  const message =
-    (typeof dig(json, 'error', 'message') === 'string' ? (dig(json, 'error', 'message') as string) : null) ??
-    (typeof dig(json, 'message') === 'string' ? (dig(json, 'message') as string) : null) ??
-    fallback;
-  return new GatewayError(status === 404 ? 'NOT_FOUND' : 'UPSTREAM_ERROR', message.slice(0, 300), status);
+/** Provider response bodies can echo request data; retain only our fixed diagnostic. */
+export function gatewayError(status: number, _json: unknown, fallback: string): GatewayError {
+  return new GatewayError(status === 404 ? 'NOT_FOUND' : 'UPSTREAM_ERROR', fallback.slice(0, 300), status);
 }

@@ -47,13 +47,19 @@ export function addDays(date: Date, days: number): Date {
 
 // Status a subscription should present as: periods that ran out expire (or cancel when
 // cancelAtPeriodEnd was set) without requiring a background job.
+// If autoRenew is set and the subscription is entitled and not past its next renewal,
+// it remains ACTIVE.
 export function effectiveStatus(
-  subscription: Pick<Subscription, 'status' | 'cancelAtPeriodEnd' | 'currentPeriodEnd'>,
+  subscription: Pick<Subscription, 'status' | 'cancelAtPeriodEnd' | 'currentPeriodEnd' | 'autoRenew' | 'renewalStatus'>,
   now: Date = new Date(),
 ): SubscriptionStatus {
   const ended = subscription.currentPeriodEnd !== null && subscription.currentPeriodEnd <= now;
   const entitled = subscription.status === 'TRIALING' || subscription.status === 'ACTIVE' || subscription.status === 'PAST_DUE';
-  if (ended && entitled) return subscription.cancelAtPeriodEnd ? 'CANCELED' : 'EXPIRED';
+  if (ended && entitled) {
+    // If auto-renewal is enabled, keep the subscription ACTIVE instead of expiring
+    if (subscription.autoRenew && subscription.renewalStatus === 'ACTIVE') return 'ACTIVE';
+    return subscription.cancelAtPeriodEnd ? 'CANCELED' : 'EXPIRED';
+  }
   return subscription.status;
 }
 
@@ -108,9 +114,12 @@ export function serializeSubscription(subscription: Subscription & { plan: Subsc
     planId: subscription.planId,
     status: subscription.status,
     interval: subscription.interval,
-    provider: subscription.provider,
-    providerCustomerId: subscription.providerCustomerId,
-    providerSubscriptionId: subscription.providerSubscriptionId,
+    autoRenew: subscription.autoRenew,
+    paymentProvider: subscription.paymentProvider,
+    nextRenewalDate: subscription.nextRenewalDate,
+    renewalStatus: subscription.renewalStatus,
+    lastRenewalAttemptAt: subscription.lastRenewalAttemptAt,
+    lastRenewalStatus: subscription.lastRenewalStatus,
     currentPeriodStart: subscription.currentPeriodStart,
     currentPeriodEnd: subscription.currentPeriodEnd,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,

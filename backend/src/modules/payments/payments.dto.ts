@@ -1,13 +1,34 @@
 import { Transform, Type } from 'class-transformer';
-import { PaymentStatus } from '@prisma/client';
-import { Equals, IsBoolean, IsEnum, IsNumber, IsObject, IsOptional, IsString, Length, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { BillingInterval, PaymentStatus } from '@prisma/client';
+import { Equals, IsBoolean, IsEnum, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { PageQueryDto } from '../billing/billing.dto';
 
 export class InitializePaymentDto {
-  /** Selects which subscription the payment settles; defaults to the workspace's latest one. */
+  /** Selects an existing payable subscription for backwards-compatible renewals. */
   @IsOptional() @IsString() subscriptionId?: string;
+  /** Plan id for a server-priced first checkout. Prices are always read from the plan row. */
+  @IsOptional() @IsUUID() planId?: string;
+  @IsOptional() @IsEnum(BillingInterval) interval?: BillingInterval;
+  @IsOptional() @IsString() @MaxLength(80) couponCode?: string;
+  @IsOptional() @IsBoolean() autoRenew?: boolean;
   /** Selects an active gateway; required when more than one gateway is active. */
   @IsOptional() @IsString() @MaxLength(40) gateway?: string;
+}
+
+export class CheckoutPreviewQueryDto {
+  @IsUUID() planId!: string;
+  @IsOptional() @IsEnum(BillingInterval) interval?: BillingInterval;
+  @IsOptional() @IsString() @MaxLength(80) couponCode?: string;
+}
+
+export class RedeemCheckoutDto {
+  @IsUUID() planId!: string;
+  @IsOptional() @IsEnum(BillingInterval) interval?: BillingInterval;
+  @IsString() @MaxLength(80) couponCode!: string;
+}
+
+export class PaymentMethodsQueryDto {
+  @Length(3, 3) currency!: string;
 }
 
 export class PaymentHistoryQueryDto extends PageQueryDto {

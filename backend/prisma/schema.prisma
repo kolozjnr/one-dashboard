@@ -484,9 +484,17 @@ model Subscription {
   planId                 String              @db.Uuid
   status                 SubscriptionStatus  @default(PENDING)
   interval               BillingInterval     @default(MONTHLY)
+  autoRenew              Boolean             @default(false)
   provider               String?             @db.VarChar(40)
-  providerCustomerId     String?             @db.VarChar(180)
+  paymentProvider        String?             @db.VarChar(40)
+  providerCustomerReference String?            @db.VarChar(500)
   providerSubscriptionId String?             @db.VarChar(180)
+  // Reusable provider authorizations are encrypted before being stored here.
+  providerAuthorizationReference String?       @db.VarChar(500)
+  nextRenewalDate        DateTime?           @db.Timestamptz(3)
+  renewalStatus          String?             @db.VarChar(40)
+  lastRenewalAttemptAt   DateTime?           @db.Timestamptz(3)
+  lastRenewalStatus      String?             @db.VarChar(40)
   currentPeriodStart     DateTime?           @db.Timestamptz(3)
   currentPeriodEnd       DateTime?           @db.Timestamptz(3)
   cancelAtPeriodEnd      Boolean             @default(false)
@@ -502,6 +510,7 @@ model Subscription {
   @@unique([workspaceId, id])
   @@index([workspaceId, status, currentPeriodEnd])
   @@index([planId, status])
+  @@index([autoRenew, renewalStatus, nextRenewalDate])
 }
 
 // Metered per-calendar-month (UTC) counters used for plan report and AI request limits.
@@ -542,10 +551,11 @@ model Payment {
   // Our own transaction reference: unique across every provider so one checkout can
   // never be claimed by two workspaces or two subscriptions.
   reference         String             @unique @db.VarChar(64)
-  // Optional client Idempotency-Key (namespaced with the workspace) for initialize calls.
+  // Client-provided or server-generated Idempotency-Key, namespaced to the workspace.
   idempotencyKey    String?            @unique @db.VarChar(180)
   provider          String             @db.VarChar(40)
   providerReference String?            @db.VarChar(180)
+  providerPaymentId  String?            @db.VarChar(180)
   // Checkout/authorization URL returned by the gateway at initialize time; a
   // redirect back with this reference is never evidence of a successful payment.
   checkoutUrl       String?            @db.VarChar(2000)
@@ -572,6 +582,7 @@ model Payment {
   refunds           PaymentRefund[]
 
   @@unique([provider, providerReference])
+  @@unique([provider, providerPaymentId])
   @@unique([workspaceId, id])
   @@index([workspaceId, createdAt])
   @@index([subscriptionId, status])

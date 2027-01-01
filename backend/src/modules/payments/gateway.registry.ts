@@ -2,6 +2,7 @@ import { GatewayError, type GatewayProviderKey, type PaymentGatewayAdapter } fro
 import { PaystackAdapter } from './gateways/paystack.adapter';
 import { FlutterwaveAdapter } from './gateways/flutterwave.adapter';
 import { StripeAdapter } from './gateways/stripe.adapter';
+import { PayPalAdapter } from './gateways/paypal.adapter';
 
 // Adapters are stateless: they receive decrypted credentials per call and never touch
 // the database, so a single instance per provider is enough. The registry is the only
@@ -10,6 +11,7 @@ const ADAPTERS: Record<GatewayProviderKey, PaymentGatewayAdapter> = {
   paystack: new PaystackAdapter(),
   flutterwave: new FlutterwaveAdapter(),
   stripe: new StripeAdapter(),
+  paypal: new PayPalAdapter(),
 };
 
 export function adapterFor(key: string): PaymentGatewayAdapter {
